@@ -1,0 +1,19 @@
+# Exclude source trees, build scripts, CI, and dev tooling from VSIX package
+server/**
+client/**
+scripts/**
+node_modules/**
+.github/**
+.vscode/**
+.vscode-test/**
+.git/**
+*.vsix
+tsconfig.json
+esbuild.config.mjs
+package-lock.json
+.gitignore
+bin/autoit-lsp
+*.log
+*.tmp
+.DS_Store
+Thumbs.db

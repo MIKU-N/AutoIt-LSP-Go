@@ -1,0 +1,684 @@
+{
+  "name": "autoit-lsp-go",
+  "displayName": "AutoIt LSP (Go)",
+  "description": "使用Go实现的Autoit3 LSP 插件",
+  "version": "0.1.0",
+  "publisher": "MIKU-N",
+  "license": "MIT",
+  "icon": "img/ai_icon.png",
+  "galleryBanner": {
+    "color": "#254768",
+    "theme": "dark"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Formatters",
+    "Snippets"
+  ],
+  "keywords": [
+    "AutoIt",
+    "AutoIt3",
+    "au3",
+    "LSP",
+    "Go",
+    "Language Server"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MIKU-N/AutoIt-LSP-Go.git"
+  },
+  "homepage": "https://github.com/MIKU-N/AutoIt-LSP-Go#readme",
+  "bugs": {
+    "url": "https://github.com/MIKU-N/AutoIt-LSP-Go/issues"
+  },
+  "main": "./dist/extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "languages": [
+      {
+        "id": "autoit",
+        "aliases": [
+          "AutoIt",
+          "autoit"
+        ],
+        "extensions": [
+          ".au3"
+        ],
+        "configuration": "./syntaxes/autoit-language-configuration.json"
+      },
+      {
+        "id": "vscode-autoit-output",
+        "aliases": []
+      }
+    ],
+    "grammars": [
+      {
+        "language": "autoit",
+        "scopeName": "source.autoit",
+        "path": "./syntaxes/autoit.tmLanguage.json"
+      },
+      {
+        "language": "vscode-autoit-output",
+        "scopeName": "source.vscode_autoit_output",
+        "path": "./syntaxes/vscode-autoit-output.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "autoit",
+        "path": "./snippets/autoit.json"
+      },
+      {
+        "language": "autoit",
+        "path": "./snippets/abbreviations.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "autoit.runScript",
+        "title": "Run Script",
+        "category": "AutoIt"
+      },
+      {
+        "command": "autoit.compile",
+        "title": "Compile",
+        "category": "AutoIt"
+      },
+      {
+        "command": "autoit.build",
+        "title": "Build",
+        "category": "AutoIt"
+      },
+      {
+        "command": "autoit.check",
+        "title": "Check Syntax (AU3Check)",
+        "category": "AutoIt"
+      },
+      {
+        "command": "autoit.tidy",
+        "title": "Tidy",
+        "category": "AutoIt"
+      },
+      {
+        "command": "autoit.help",
+        "title": "Help",
+        "category": "AutoIt"
+      },
+      {
+        "command": "autoit.au3Info",
+        "title": "Au3Info",
+        "category": "AutoIt"
+      },
+      {
+        "command": "autoit.koda",
+        "title": "Koda Form Designer",
+        "category": "AutoIt"
+      },
+      {
+        "command": "autoit.openInclude",
+        "title": "Open Include File",
+        "category": "AutoIt"
+      },
+      {
+        "command": "autoit.insertHeader",
+        "title": "Insert Function Header",
+        "category": "AutoIt"
+      },
+      {
+        "command": "autoit.killScript",
+        "title": "Kill Running Script",
+        "category": "AutoIt"
+      },
+      {
+        "command": "autoit.restartServer",
+        "title": "Restart AutoIt Go LSP Server",
+        "category": "AutoIt"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "autoit.runScript",
+        "key": "f5",
+        "when": "editorTextFocus && editorLangId == autoit"
+      },
+      {
+        "command": "autoit.compile",
+        "key": "ctrl+f7",
+        "when": "editorTextFocus && editorLangId == autoit"
+      },
+      {
+        "command": "autoit.build",
+        "key": "f7",
+        "when": "editorTextFocus && editorLangId == autoit"
+      },
+      {
+        "command": "autoit.check",
+        "key": "ctrl+f5",
+        "when": "editorTextFocus && editorLangId == autoit"
+      },
+      {
+        "command": "autoit.tidy",
+        "key": "ctrl+t",
+        "when": "editorTextFocus && editorLangId == autoit"
+      },
+      {
+        "command": "autoit.help",
+        "key": "f1",
+        "when": "editorTextFocus && editorLangId == autoit"
+      },
+      {
+        "command": "autoit.au3Info",
+        "key": "ctrl+f6",
+        "when": "editorTextFocus && editorLangId == autoit"
+      },
+      {
+        "command": "autoit.koda",
+        "key": "alt+m",
+        "when": "editorTextFocus && editorLangId == autoit"
+      },
+      {
+        "command": "autoit.openInclude",
+        "key": "alt+i",
+        "when": "editorTextFocus && editorLangId == autoit"
+      },
+      {
+        "command": "autoit.insertHeader",
+        "key": "ctrl+alt+h",
+        "when": "editorTextFocus && editorLangId == autoit"
+      },
+      {
+        "command": "autoit.killScript",
+        "key": "ctrl+pausebreak",
+        "when": "editorLangId == autoit || autoit.hasRunningScript"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "autoit.runScript",
+          "when": "editorLangId == autoit"
+        },
+        {
+          "command": "autoit.compile",
+          "when": "editorLangId == autoit"
+        },
+        {
+          "command": "autoit.build",
+          "when": "editorLangId == autoit"
+        },
+        {
+          "command": "autoit.check",
+          "when": "editorLangId == autoit"
+        },
+        {
+          "command": "autoit.tidy",
+          "when": "editorLangId == autoit"
+        },
+        {
+          "command": "autoit.help",
+          "when": "editorLangId == autoit"
+        },
+        {
+          "command": "autoit.au3Info",
+          "when": "editorLangId == autoit"
+        },
+        {
+          "command": "autoit.koda",
+          "when": "editorLangId == autoit"
+        },
+        {
+          "command": "autoit.openInclude",
+          "when": "editorLangId == autoit"
+        },
+        {
+          "command": "autoit.insertHeader",
+          "when": "editorLangId == autoit"
+        },
+        {
+          "command": "autoit.killScript",
+          "when": "editorLangId == autoit || autoit.hasRunningScript"
+        },
+        {
+          "command": "autoit.restartServer"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "autoit.runScript",
+          "when": "editorLangId == autoit",
+          "group": "autoit@1"
+        },
+        {
+          "command": "autoit.check",
+          "when": "editorLangId == autoit",
+          "group": "autoit@2"
+        },
+        {
+          "command": "autoit.tidy",
+          "when": "editorLangId == autoit",
+          "group": "autoit@3"
+        },
+        {
+          "command": "autoit.openInclude",
+          "when": "editorLangId == autoit",
+          "group": "autoit@4"
+        },
+        {
+          "command": "autoit.insertHeader",
+          "when": "editorLangId == autoit",
+          "group": "autoit@5"
+        }
+      ]
+    },
+    "configuration": {
+      "type": "object",
+      "title": "AutoIt LSP (Go)",
+      "properties": {
+        "autoit.aiPath": {
+          "order": 1,
+          "type": "string",
+          "default": "C:\\Program Files (x86)\\AutoIt3\\AutoIt3.exe",
+          "markdownDescription": "Full path to `AutoIt3.exe` (or the AutoIt3 installation directory). Supports `${workspaceFolder}` and `${home}`."
+        },
+        "autoit.wrapperPath": {
+          "order": 2,
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to `AutoIt3Wrapper.au3`. Leave empty to derive `SciTE\\AutoIt3Wrapper\\AutoIt3Wrapper.au3` relative to `#autoit.aiPath#`."
+        },
+        "autoit.checkPath": {
+          "order": 3,
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to `AU3Check.exe`. Leave empty to derive `AU3Check.exe` relative to `#autoit.aiPath#`."
+        },
+        "autoit.helpPath": {
+          "order": 4,
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to `AutoIt3Help.exe`. Leave empty to derive `AutoIt3Help.exe` relative to `#autoit.aiPath#`."
+        },
+        "autoit.infoPath": {
+          "order": 5,
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to `Au3Info.exe`. Leave empty to derive `Au3Info.exe` relative to `#autoit.aiPath#`."
+        },
+        "autoit.kodaPath": {
+          "order": 6,
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to Koda Form Designer (`FD.exe`). Leave empty to derive `SciTE\\Koda\\FD.exe` relative to `#autoit.aiPath#`."
+        },
+        "autoit.includePaths": {
+          "order": 7,
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "Additional directories searched for `#include` files. Supports `${workspaceFolder}` and `${home}`."
+        },
+        "autoit.entryPoints": {
+          "order": 8,
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "Optional main entry `.au3` script paths used by the Go LSP server to resolve sibling module symbols across shared `#include` trees."
+        },
+        "autoit.enableDiagnostics": {
+          "order": 9,
+          "type": "boolean",
+          "default": true,
+          "description": "Enable AutoIt3 syntax and semantic diagnostics (built-in AST + Windows AU3Check)."
+        },
+        "autoit.diagnostics.onType": {
+          "order": 10,
+          "type": "boolean",
+          "default": true,
+          "description": "Run real-time temporary-file AU3Check diagnostics while typing on Windows."
+        },
+        "autoit.diagnostics.debounceMs": {
+          "order": 11,
+          "type": "number",
+          "default": 400,
+          "minimum": 100,
+          "description": "Debounce delay in milliseconds before running on-type diagnostics."
+        },
+        "autoit.diagnostics.maxConcurrent": {
+          "order": 12,
+          "type": "number",
+          "default": 2,
+          "minimum": 1,
+          "maximum": 8,
+          "description": "Maximum number of concurrent AU3Check processes."
+        },
+        "autoit.workspace.enableBackgroundIndex": {
+          "order": 13,
+          "type": "boolean",
+          "default": true,
+          "description": "Enable asynchronous background indexing of workspace `.au3` files in the Go LSP server."
+        },
+        "autoit.workspace.maxFiles": {
+          "order": 14,
+          "type": "number",
+          "default": 2000,
+          "minimum": 0,
+          "description": "Maximum number of `.au3` files indexed in the workspace (0 disables the limit)."
+        },
+        "autoit.workspace.exclude": {
+          "order": 15,
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "**/node_modules/**",
+            "**/.git/**",
+            "**/BackUp/**",
+            "**/_old*.au3",
+            "**/dist/**",
+            "**/build/**"
+          ],
+          "description": "Glob patterns excluded from workspace scanning and indexing."
+        },
+        "autoit.definition.fallbackToWorkspace": {
+          "order": 16,
+          "type": "boolean",
+          "default": true,
+          "description": "Fall back to workspace-wide symbol lookup when Go to Definition finds no match in the local/include/sibling graph."
+        },
+        "autoit.completion.autoInsertInclude": {
+          "order": 17,
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically insert missing `#include <...>` statements when accepting UDF completions."
+        },
+        "autoit.lsp.path": {
+          "order": 18,
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Custom path override to the `autoit-lsp.exe` (or `autoit-lsp`) language server binary. Supports `${workspaceFolder}` and `${home}`."
+        },
+        "autoit.lsp.logLevel": {
+          "order": 19,
+          "type": "string",
+          "enum": [
+            "error",
+            "warn",
+            "info",
+            "debug"
+          ],
+          "default": "info",
+          "description": "Logging verbosity for the Go AutoIt LSP server."
+        },
+        "autoit.outputCodePage": {
+          "order": 20,
+          "type": "string",
+          "default": "auto",
+          "markdownDescription": "Character encoding used to decode AutoIt3 / AU3Check process output (`auto` detects the Windows console code page, or specify an encoding such as `utf8`, `gbk`, `cp936`, `cp1252`)."
+        },
+        "autoit.multiOutput": {
+          "order": 21,
+          "type": "boolean",
+          "default": true,
+          "description": "Use a separate output panel per running AutoIt script instead of a single shared output panel."
+        },
+        "autoit.clearOutput": {
+          "order": 22,
+          "type": "boolean",
+          "default": true,
+          "description": "Clear the output panel before running an AutoIt tool or script."
+        },
+        "autoit.consoleParams": {
+          "order": 23,
+          "type": "string",
+          "default": "",
+          "description": "Additional command-line parameters passed to scripts via `/UserParams` when using Run Script."
+        },
+        "autoit.UDFCreator": {
+          "order": 24,
+          "type": "string",
+          "default": "Your Name",
+          "description": "Author name inserted by the Insert Function Header command."
+        },
+        "autoit.syncIncludePathsToRegistry": {
+          "order": 25,
+          "type": "boolean",
+          "default": false,
+          "description": "On Windows, synchronize `autoit.includePaths` changes to `HKCU\\Software\\AutoIt v3\\AutoIt\\Include` for standalone AutoIt tools."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[autoit]": {
+        "editor.minimap.showRegionSectionHeaders": false
+      },
+      "editor.tokenColorCustomizations": {
+        "textMateRules": [
+          {
+            "scope": "vscode-autoit-output-olive",
+            "settings": {
+              "foreground": "#808000"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-SCE_ERR_CMD",
+            "settings": {
+              "foreground": "#3d85c6"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-SCE_ERR_DIFF_CHANGED",
+            "settings": {
+              "foreground": "#f70000",
+              "fontStyle": "bold"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-SCE_ERR_DIFF_ADDITION",
+            "settings": {
+              "foreground": "#6aa84f"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-SCE_ERR_DIFF_DELETION",
+            "settings": {
+              "foreground": "#ff8800"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-SCE_ERR_DIFF_MESSAGE",
+            "settings": {
+              "foreground": "#7F0000"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-date",
+            "settings": {
+              "foreground": "#7a837f"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-debug",
+            "settings": {
+              "foreground": "#d6ae5d"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-process",
+            "settings": {
+              "foreground": "#a7a061",
+              "fontStyle": "italic"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-process-id",
+            "settings": {
+              "foreground": "#d65d81",
+              "fontStyle": "italic"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-process-file",
+            "settings": {
+              "foreground": "#81b2c7"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-process-pid",
+            "settings": {
+              "foreground": "#56bf00"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-SCE_ERR_BORLAND",
+            "settings": {
+              "foreground": "#B06000"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-SCE_ERR_IFC",
+            "settings": {
+              "foreground": "#FF0000"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-SCE_ERR_GCC_INCLUDED_FROM",
+            "settings": {
+              "foreground": "#800080"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-SCE_ERR_IFORT",
+            "settings": {
+              "foreground": "#FF0000"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-SCE_ERR_PYTHON",
+            "settings": {
+              "foreground": "#FF0000"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-SCE_ERR_PERL",
+            "settings": {
+              "foreground": "#FF0000"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-SCE_ERR_NET",
+            "settings": {
+              "foreground": "#FF0000"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-SCE_ERR_LUA",
+            "settings": {
+              "foreground": "#FF0000"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-SCE_ERR_ELF",
+            "settings": {
+              "foreground": "#FF0000"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-SCE_ERR_TIDY",
+            "settings": {
+              "foreground": "#FF0000"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-SCE_ERR_JAVA_STACK",
+            "settings": {
+              "foreground": "#FF0000"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-SCE_ERR_PHP",
+            "settings": {
+              "foreground": "#FF0000"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-SCE_ERR_MS",
+            "settings": {
+              "foreground": "#808000"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-SCE_ERR_GCC",
+            "settings": {
+              "foreground": "#800080"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-SCE_ERR_GCC_EXCERPT",
+            "settings": {
+              "foreground": "#B06000"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-SCE_ERR_CTAG",
+            "settings": {
+              "foreground": "#FF00FF"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-EXIT",
+            "settings": {
+              "foreground": "#3d85c6"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-EXIT_ERROR",
+            "settings": {
+              "foreground": "#f70000",
+              "fontStyle": "bold"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-EXIT_WARNING",
+            "settings": {
+              "foreground": "#ff8800"
+            }
+          },
+          {
+            "scope": "vscode-autoit-output-SCE_ERR_ABSF",
+            "settings": {
+              "foreground": "#FF0000"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.config.mjs",
+    "watch": "node esbuild.config.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm run build",
+    "package": "npm run build && vsce package",
+    "vscode:prepublish": "npm run build"
+  },
+  "dependencies": {
+    "iconv-lite": "^0.6.3",
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.90.0",
+    "@vscode/vsce": "^3.2.1",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.0"
+  }
+}

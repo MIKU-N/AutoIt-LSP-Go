@@ -1,0 +1,1142 @@
+package server
+
+import (
+	"context"
+	"fmt"
+	"path"
+	"path/filepath"
+	"strings"
+
+	"github.com/MIKU-N/AutoIt-LSP-Go/server/internal/builtins"
+	"github.com/MIKU-N/AutoIt-LSP-Go/server/internal/lexer"
+	"github.com/MIKU-N/AutoIt-LSP-Go/server/internal/parser"
+	"github.com/MIKU-N/AutoIt-LSP-Go/server/internal/protocol"
+	"github.com/MIKU-N/AutoIt-LSP-Go/server/internal/workspace"
+)
+
+const maxHoverMapKeys = 30
+
+// handleCompletion implements `textDocument/completion`.
+func (s *Server) handleCompletion(ctx context.Context, params protocol.CompletionParams) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	empty := &protocol.CompletionList{
+		IsIncomplete: false,
+		Items:        []protocol.CompletionItem{},
+	}
+
+	uri := params.TextDocument.URI
+	pos := params.Position
+	doc, ok := s.ws.GetDocument(uri)
+	if !ok || doc == nil {
+		return empty, nil
+	}
+
+	if isInsideComment(doc, pos.Line, pos.Character) {
+		return empty, nil
+	}
+
+	linePrefix := lineTextBeforeCursor(doc, pos.Line, pos.Character)
+
+	// Inside a string literal: only offer Send() key commands when typing `{...`.
+	if isInsideAutoItString(linePrefix) {
+		if items := s.completeSendKeys(linePrefix); len(items) > 0 {
+			return &protocol.CompletionList{
+				IsIncomplete: false,
+				Items:        items,
+			}, nil
+		}
+		return empty, nil
+	}
+
+	// 1. `$map.` dot-access -> Map keys from Workspace.MapKeysFor.
+	if mapName, isMapDot := extractDotMapAccess(linePrefix); isMapDot {
+		funcName := ""
+		if fn := doc.EnclosingFunction(pos.Line); fn != nil {
+			funcName = fn.LowerName
+		}
+		keys := s.ws.MapKeysFor(uri, strings.ToLower(mapName), funcName)
+		items := make([]protocol.CompletionItem, 0, len(keys))
+		for _, key := range keys {
+			items = append(items, protocol.CompletionItem{
+				Label:    key,
+				Kind:     protocol.CompletionKindProperty,
+				Detail:   fmt.Sprintf("Map key of %s", mapName),
+				SortText: "0_" + strings.ToLower(key),
+			})
+		}
+		return &protocol.CompletionList{
+			IsIncomplete: false,
+			Items:        items,
+		}, nil
+	}
+
+	// Non-map dot access (e.g. `$obj.Method.` or `GetObj().`): avoid polluting with global symbols.
+	if endsWithDotAccess(linePrefix) {
+		return empty, nil
+	}
+
+	triggerChar := ""
+	if params.Context != nil {
+		triggerChar = params.Context.TriggerCharacter
+	}
+
+	sigil := leadingPrefixSigil(linePrefix)
+	if sigil == 0 && len(triggerChar) == 1 {
+		switch triggerChar[0] {
+		case '#', '@', '$':
+			sigil = triggerChar[0]
+		}
+	}
+
+	autoInclude := s.getSettings().Completion.AutoInsertInclude
+
+	switch sigil {
+	case '#':
+		return &protocol.CompletionList{
+			IsIncomplete: false,
+			Items:        s.completeDirectives(),
+		}, nil
+
+	case '@':
+		return &protocol.CompletionList{
+			IsIncomplete: false,
+			Items:        s.completeMacros(),
+		}, nil
+
+	case '$':
+		return &protocol.CompletionList{
+			IsIncomplete: false,
+			Items:        s.completeVariables(doc, uri, pos.Line, autoInclude),
+		}, nil
+
+	default:
+		return &protocol.CompletionList{
+			IsIncomplete: false,
+			Items:        s.completeGeneral(doc, uri, autoInclude),
+		}, nil
+	}
+}
+
+func (s *Server) completeSendKeys(linePrefix string) []protocol.CompletionItem {
+	// Check if the current token inside the string starts with `{`.
+	i := len(linePrefix) - 1
+	for i >= 0 && (isIdentChar(linePrefix[i]) || linePrefix[i] == ' ') {
+		i--
+	}
+	if i < 0 || linePrefix[i] != '{' {
+		return nil
+	}
+
+	var items []protocol.CompletionItem
+	for _, entry := range s.builtins.Completions() {
+		if !strings.HasPrefix(entry.Label, "{") {
+			continue
+		}
+		items = append(items, builtinToCompletionItem(entry, "0_", nil))
+	}
+	return items
+}
+
+func (s *Server) completeDirectives() []protocol.CompletionItem {
+	all := s.builtins.Completions()
+	items := make([]protocol.CompletionItem, 0, 64)
+	for _, entry := range all {
+		if !strings.HasPrefix(entry.Label, "#") {
+			continue
+		}
+		items = append(items, builtinToCompletionItem(entry, "0_", nil))
+	}
+	return items
+}
+
+func (s *Server) completeMacros() []protocol.CompletionItem {
+	all := s.builtins.Completions()
+	items := make([]protocol.CompletionItem, 0, 128)
+	for _, entry := range all {
+		if !strings.HasPrefix(entry.Label, "@") {
+			continue
+		}
+		items = append(items, builtinToCompletionItem(entry, "0_", nil))
+	}
+	return items
+}
+
+func (s *Server) completeVariables(doc *parser.Document, uri protocol.DocumentURI, line int, autoInclude bool) []protocol.CompletionItem {
+	seen := make(map[string]struct{})
+	items := make([]protocol.CompletionItem, 0, 256)
+
+	addVar := func(name, lower, detail string, kind protocol.CompletionItemKind, sortPrefix string) {
+		if lower == "" || len(name) <= 1 {
+			return
+		}
+		if _, dup := seen[lower]; dup {
+			return
+		}
+		seen[lower] = struct{}{}
+		items = append(items, protocol.CompletionItem{
+			Label:    name,
+			Kind:     kind,
+			Detail:   detail,
+			SortText: sortPrefix + lower,
+		})
+	}
+
+	// 1. Enclosing function parameters and local/static/implicit-local variables.
+	if enclosing := doc.EnclosingFunction(line); enclosing != nil {
+		for _, p := range enclosing.Params {
+			kind := protocol.CompletionKindVariable
+			if p.Const {
+				kind = protocol.CompletionKindConstant
+			}
+			addVar(p.Name, p.LowerName, formatParamDetail(p), kind, "0_")
+		}
+		for _, v := range doc.Variables {
+			if v.FuncName == enclosing.LowerName && isLocalVarScope(v.Scope) {
+				addVar(v.Name, v.LowerName, formatVarDetail(v), varCompletionKind(v), "0_")
+			}
+		}
+	}
+
+	// 2. Current document global/const/enum/script-level variables.
+	for _, v := range doc.Variables {
+		if isGlobalVarDecl(v) {
+			addVar(v.Name, v.LowerName, formatVarDetail(v), varCompletionKind(v), "1_")
+		}
+	}
+
+	// 3. Downward `#include` documents and sibling modules.
+	selfKey := workspace.CanonicalURI(doc.URI)
+	downward, siblings := s.ws.ScopedDocuments(uri)
+
+	for _, d := range downward {
+		if d == nil || workspace.CanonicalURI(d.URI) == selfKey {
+			continue
+		}
+		srcFile := displayFileName(d.URI)
+		for _, v := range d.Variables {
+			if isGlobalVarDecl(v) {
+				detail := formatVarDetail(v)
+				if srcFile != "" {
+					detail += " (" + srcFile + ")"
+				}
+				addVar(v.Name, v.LowerName, detail, varCompletionKind(v), "2_")
+			}
+		}
+	}
+
+	for _, d := range siblings {
+		if d == nil {
+			continue
+		}
+		srcFile := displayFileName(d.URI)
+		for _, v := range d.Variables {
+			if isGlobalVarDecl(v) {
+				detail := formatVarDetail(v)
+				if srcFile != "" {
+					detail += " (" + srcFile + ")"
+				}
+				addVar(v.Name, v.LowerName, detail, varCompletionKind(v), "3_")
+			}
+		}
+	}
+
+	// 4. Built-in AutoIt3 / UDF / WinAPI constants (`$...`), with optional auto-include edit.
+	editCache := make(map[string][]protocol.TextEdit)
+	for _, entry := range s.builtins.Completions() {
+		if !strings.HasPrefix(entry.Label, "$") {
+			continue
+		}
+		lower := strings.ToLower(entry.Label)
+		if _, dup := seen[lower]; dup {
+			continue
+		}
+		seen[lower] = struct{}{}
+
+		var addEdits []protocol.TextEdit
+		if autoInclude && entry.RequiredInclude != "" && !docHasInclude(doc, entry.RequiredInclude) {
+			addEdits = cachedIncludeEdit(doc, entry.RequiredInclude, editCache)
+		}
+		items = append(items, builtinToCompletionItem(entry, "4_", addEdits))
+	}
+
+	return items
+}
+
+func (s *Server) completeGeneral(doc *parser.Document, uri protocol.DocumentURI, autoInclude bool) []protocol.CompletionItem {
+	seen := make(map[string]struct{})
+	items := make([]protocol.CompletionItem, 0, 512)
+
+	addFunc := func(fn parser.FuncDecl, srcURI protocol.DocumentURI, sortPrefix string) {
+		if fn.LowerName == "" {
+			return
+		}
+		if _, dup := seen[fn.LowerName]; dup {
+			return
+		}
+		seen[fn.LowerName] = struct{}{}
+
+		detail := formatFuncSignature(fn)
+		if srcURI != "" && workspace.CanonicalURI(srcURI) != workspace.CanonicalURI(doc.URI) {
+			if base := displayFileName(srcURI); base != "" {
+				detail += " — " + base
+			}
+		}
+		var docContent any
+		if fn.DocComment != "" {
+			docContent = protocol.MarkupContent{
+				Kind:  protocol.MarkupKindMarkdown,
+				Value: fn.DocComment,
+			}
+		}
+		items = append(items, protocol.CompletionItem{
+			Label:         fn.Name,
+			Kind:          protocol.CompletionKindFunction,
+			Detail:        detail,
+			Documentation: docContent,
+			SortText:      sortPrefix + fn.LowerName,
+		})
+	}
+
+	// 1. Current document functions.
+	for _, fn := range doc.Functions {
+		addFunc(fn, doc.URI, "0_")
+	}
+
+	// 2. Downward `#include` functions.
+	selfKey := workspace.CanonicalURI(doc.URI)
+	downward, siblings := s.ws.ScopedDocuments(uri)
+
+	for _, d := range downward {
+		if d == nil || workspace.CanonicalURI(d.URI) == selfKey {
+			continue
+		}
+		for _, fn := range d.Functions {
+			addFunc(fn, d.URI, "1_")
+		}
+	}
+
+	// 3. Sibling module functions.
+	for _, d := range siblings {
+		if d == nil {
+			continue
+		}
+		for _, fn := range d.Functions {
+			addFunc(fn, d.URI, "2_")
+		}
+	}
+
+	// 4. Other workspace-indexed functions.
+	for _, sym := range s.ws.SearchWorkspaceSymbols("", 0) {
+		if sym.Kind != protocol.SymbolKindFunction || sym.Func == nil {
+			continue
+		}
+		addFunc(*sym.Func, sym.URI, "3_")
+	}
+
+	// 5. Built-in functions, UDFs, WinAPIEx functions, and AutoIt3 keywords.
+	editCache := make(map[string][]protocol.TextEdit)
+	for _, entry := range s.builtins.Completions() {
+		if entry.Label == "" {
+			continue
+		}
+		first := entry.Label[0]
+		if first == '#' || first == '@' || first == '$' || first == '{' {
+			continue
+		}
+		lower := strings.ToLower(entry.Label)
+		if _, dup := seen[lower]; dup {
+			continue
+		}
+		seen[lower] = struct{}{}
+
+		var addEdits []protocol.TextEdit
+		if autoInclude && entry.RequiredInclude != "" && !docHasInclude(doc, entry.RequiredInclude) {
+			addEdits = cachedIncludeEdit(doc, entry.RequiredInclude, editCache)
+		}
+		items = append(items, builtinToCompletionItem(entry, "4_", addEdits))
+	}
+
+	return items
+}
+
+func varCompletionKind(v parser.VarDecl) protocol.CompletionItemKind {
+	if v.IsConst {
+		return protocol.CompletionKindConstant
+	}
+	if v.IsEnum {
+		return protocol.CompletionKindEnumMember
+	}
+	return protocol.CompletionKindVariable
+}
+
+func builtinToCompletionItem(entry builtins.CompletionEntry, sortPrefix string, addEdits []protocol.TextEdit) protocol.CompletionItem {
+	item := protocol.CompletionItem{
+		Label:               entry.Label,
+		Kind:                protocol.CompletionItemKind(entry.Kind),
+		Detail:              entry.Detail,
+		SortText:            sortPrefix + strings.ToLower(entry.Label),
+		AdditionalTextEdits: addEdits,
+	}
+	if entry.Documentation != "" {
+		item.Documentation = protocol.MarkupContent{
+			Kind:  protocol.MarkupKindMarkdown,
+			Value: entry.Documentation,
+		}
+	}
+	if entry.InsertText != "" {
+		item.InsertText = entry.InsertText
+		if entry.IsSnippet {
+			item.InsertTextFormat = protocol.InsertTextFormatSnippet
+		} else {
+			item.InsertTextFormat = protocol.InsertTextFormatPlainText
+		}
+	}
+	return item
+}
+
+func cachedIncludeEdit(doc *parser.Document, header string, cache map[string][]protocol.TextEdit) []protocol.TextEdit {
+	key := strings.ToLower(header)
+	if cached, ok := cache[key]; ok {
+		return cached
+	}
+	edits := []protocol.TextEdit{buildIncludeInsertEdit(doc, header)}
+	cache[key] = edits
+	return edits
+}
+
+// docHasInclude checks case-insensitively whether doc already includes header.
+func docHasInclude(doc *parser.Document, header string) bool {
+	if doc == nil || strings.TrimSpace(header) == "" {
+		return false
+	}
+	target := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(header), `\`, "/"))
+	targetHasSlash := strings.Contains(target, "/")
+
+	for _, inc := range doc.Includes {
+		incPath := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(inc.Path), `\`, "/"))
+		if incPath == "" {
+			continue
+		}
+		if incPath == target {
+			return true
+		}
+		if !targetHasSlash && path.Base(incPath) == target {
+			return true
+		}
+	}
+	return false
+}
+
+// buildIncludeInsertEdit creates a TextEdit inserting `#include <header>\n` cleanly right
+// after the last existing `#include` / `#include-once` line, or at line 0 if none exist.
+func buildIncludeInsertEdit(doc *parser.Document, header string) protocol.TextEdit {
+	insertLine := 0
+
+	if doc != nil {
+		for _, inc := range doc.Includes {
+			if next := inc.Range.End.Line + 1; next > insertLine {
+				insertLine = next
+			}
+		}
+		if doc.HasIncludeOnce {
+			for _, tok := range doc.Tokens {
+				if tok.Kind == lexer.TokenDirective && tok.Lower == "#include-once" {
+					if next := tok.Range.End.Line + 1; next > insertLine {
+						insertLine = next
+					}
+				}
+			}
+		}
+	}
+
+	if doc != nil && doc.Lines != nil && doc.Lines.LineCount() > 0 && insertLine >= doc.Lines.LineCount() {
+		lastLine := doc.Lines.LineCount() - 1
+		endChar := doc.Lines.LineUTF16Len(lastLine)
+		pos := protocol.Position{Line: lastLine, Character: endChar}
+		return protocol.TextEdit{
+			Range:   protocol.Range{Start: pos, End: pos},
+			NewText: "\n#include <" + header + ">",
+		}
+	}
+
+	pos := protocol.Position{Line: insertLine, Character: 0}
+	return protocol.TextEdit{
+		Range:   protocol.Range{Start: pos, End: pos},
+		NewText: "#include <" + header + ">\n",
+	}
+}
+
+// handleHover implements `textDocument/hover`.
+func (s *Server) handleHover(ctx context.Context, params protocol.HoverParams) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	uri := params.TextDocument.URI
+	pos := params.Position
+	doc, ok := s.ws.GetDocument(uri)
+	if !ok || doc == nil {
+		return nil, nil
+	}
+
+	if isInsideComment(doc, pos.Line, pos.Character) {
+		return nil, nil
+	}
+
+	// 1. Cursor on `#include` -> show resolved path and resolution status.
+	if inc := doc.IncludeAt(pos.Line, pos.Character); inc != nil {
+		r := toProtoRange(inc.Range)
+		var b strings.Builder
+		b.WriteString("```autoit\n#include ")
+		if inc.RawPath != "" {
+			b.WriteString(inc.RawPath)
+		} else if inc.IsLibrary {
+			b.WriteString("<" + inc.Path + ">")
+		} else {
+			b.WriteString(`"` + inc.Path + `"`)
+		}
+		b.WriteString("\n```\n\n")
+
+		if targetURI, resolved := s.ws.ResolveIncludeURI(doc.URI, *inc); resolved {
+			targetPath := workspace.URIToPath(targetURI)
+			if targetPath == "" {
+				targetPath = targetURI
+			}
+			b.WriteString("Resolved: `")
+			b.WriteString(targetPath)
+			b.WriteString("`")
+		} else {
+			b.WriteString("Unresolved include file")
+		}
+
+		return &protocol.Hover{
+			Contents: protocol.MarkupContent{
+				Kind:  protocol.MarkupKindMarkdown,
+				Value: b.String(),
+			},
+			Range: &r,
+		}, nil
+	}
+
+	tok, ok := doc.TokenAt(pos.Line, pos.Character)
+	if !ok {
+		return nil, nil
+	}
+
+	tokRange := toProtoRange(tok.Range)
+
+	switch tok.Kind {
+	case lexer.TokenVariable:
+		if md := s.hoverForUserVariable(doc, uri, pos.Line, tok.Lower); md != "" {
+			return &protocol.Hover{
+				Contents: protocol.MarkupContent{
+					Kind:  protocol.MarkupKindMarkdown,
+					Value: md,
+				},
+				Range: &tokRange,
+			}, nil
+		}
+		if entry, found := s.builtins.LookupHover(tok.Text); found {
+			return &protocol.Hover{
+				Contents: protocol.MarkupContent{
+					Kind:  protocol.MarkupKindMarkdown,
+					Value: entry.Markdown(),
+				},
+				Range: &tokRange,
+			}, nil
+		}
+		return nil, nil
+
+	case lexer.TokenIdent:
+		if isPrecededByDot(doc, tok) {
+			for _, ma := range doc.MapAccesses {
+				if ma.Range.ContainsInclusive(pos.Line, pos.Character) && ma.LowerKey == tok.Lower {
+					md := fmt.Sprintf("```autoit\n(Map key) %s.%s\n```", ma.MapName, ma.Key)
+					return &protocol.Hover{
+						Contents: protocol.MarkupContent{
+							Kind:  protocol.MarkupKindMarkdown,
+							Value: md,
+						},
+						Range: &tokRange,
+					}, nil
+				}
+			}
+			return nil, nil
+		}
+		if !isAutoItKeyword(tok.Lower) {
+			if fn, srcDoc := s.resolveUserFunction(doc, uri, tok.Lower, s.getSettings().Definition.FallbackToWorkspace); fn != nil {
+				return &protocol.Hover{
+					Contents: protocol.MarkupContent{
+						Kind:  protocol.MarkupKindMarkdown,
+						Value: formatUserFuncHover(*fn, srcDoc),
+					},
+					Range: &tokRange,
+				}, nil
+			}
+		}
+		if entry, found := s.builtins.LookupHover(tok.Text); found {
+			return &protocol.Hover{
+				Contents: protocol.MarkupContent{
+					Kind:  protocol.MarkupKindMarkdown,
+					Value: entry.Markdown(),
+				},
+				Range: &tokRange,
+			}, nil
+		}
+		return nil, nil
+
+	case lexer.TokenMacro, lexer.TokenDirective:
+		if entry, found := s.builtins.LookupHover(tok.Text); found {
+			return &protocol.Hover{
+				Contents: protocol.MarkupContent{
+					Kind:  protocol.MarkupKindMarkdown,
+					Value: entry.Markdown(),
+				},
+				Range: &tokRange,
+			}, nil
+		}
+		return nil, nil
+
+	default:
+		return nil, nil
+	}
+}
+
+func (s *Server) hoverForUserVariable(doc *parser.Document, uri protocol.DocumentURI, line int, lowerName string) string {
+	if lowerName == "" {
+		return ""
+	}
+
+	s.ws.EnsureIncludedIndexed(uri, defaultIncludeDepth)
+
+	enclosing := doc.EnclosingFunction(line)
+	funcLower := ""
+	if enclosing != nil {
+		funcLower = enclosing.LowerName
+	}
+
+	// 1. Enclosing function parameter (rich ParamDecl details including ByRef/Const/Default).
+	if enclosing != nil {
+		for _, p := range enclosing.Params {
+			if p.LowerName == lowerName {
+				var b strings.Builder
+				b.WriteString("```autoit\n(parameter) ")
+				b.WriteString(formatParam(p))
+				b.WriteString("\n```")
+				appendMapKeysMarkdown(&b, s.ws.MapKeysFor(uri, lowerName, funcLower))
+				return b.String()
+			}
+		}
+	}
+
+	v, srcDoc := s.resolveUserVariable(doc, uri, funcLower, lowerName, s.getSettings().Definition.FallbackToWorkspace)
+	if v == nil {
+		return ""
+	}
+
+	var b strings.Builder
+	b.WriteString("```autoit\n")
+	declPrefix := formatVarDetail(*v)
+	if declPrefix != "" {
+		b.WriteString(declPrefix)
+		b.WriteByte(' ')
+	}
+	b.WriteString(v.Name)
+	if v.IsMap {
+		b.WriteString("[]")
+	}
+	b.WriteString("\n```")
+
+	keys := s.ws.MapKeysFor(uri, lowerName, funcLower)
+	if v.IsMap || len(keys) > 0 {
+		appendMapKeysMarkdown(&b, keys)
+	}
+
+	if srcDoc != nil && srcDoc.URI != "" {
+		if base := displayFileName(srcDoc.URI); base != "" {
+			b.WriteString("\n\n*Defined in `")
+			b.WriteString(base)
+			b.WriteString("`*")
+		}
+	}
+
+	return b.String()
+}
+
+func appendMapKeysMarkdown(b *strings.Builder, keys []string) {
+	if len(keys) == 0 {
+		return
+	}
+	b.WriteString("\n\n**Map keys:** ")
+	limit := len(keys)
+	truncated := false
+	if limit > maxHoverMapKeys {
+		limit = maxHoverMapKeys
+		truncated = true
+	}
+	for i := 0; i < limit; i++ {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteByte('`')
+		b.WriteString(keys[i])
+		b.WriteByte('`')
+	}
+	if truncated {
+		b.WriteString(fmt.Sprintf(", ... (+%d more)", len(keys)-limit))
+	}
+}
+
+func (s *Server) resolveUserVariable(
+	doc *parser.Document,
+	uri protocol.DocumentURI,
+	funcLower string,
+	lowerName string,
+	fallbackToWorkspace bool,
+) (*parser.VarDecl, *parser.Document) {
+	// 1. Explicit local/static/for/param in enclosing function.
+	if funcLower != "" {
+		for i := range doc.Variables {
+			v := &doc.Variables[i]
+			if v.LowerName == lowerName && v.FuncName == funcLower && isExplicitLocalVarScope(v.Scope) {
+				return v, doc
+			}
+		}
+	}
+
+	// 2. Current document global/const/enum/script-level declarations.
+	for i := range doc.Variables {
+		v := &doc.Variables[i]
+		if v.LowerName == lowerName && isGlobalVarDecl(*v) {
+			return v, doc
+		}
+	}
+
+	// 3. Downward `#include` documents & sibling modules.
+	selfKey := workspace.CanonicalURI(doc.URI)
+	downward, siblings := s.ws.ScopedDocuments(uri)
+
+	for _, d := range downward {
+		if d == nil || workspace.CanonicalURI(d.URI) == selfKey {
+			continue
+		}
+		for i := range d.Variables {
+			v := &d.Variables[i]
+			if v.LowerName == lowerName && isGlobalVarDecl(*v) {
+				return v, d
+			}
+		}
+	}
+
+	for _, d := range siblings {
+		if d == nil {
+			continue
+		}
+		for i := range d.Variables {
+			v := &d.Variables[i]
+			if v.LowerName == lowerName && isGlobalVarDecl(*v) {
+				return v, d
+			}
+		}
+	}
+
+	// 4. Implicit local inside enclosing function.
+	if funcLower != "" {
+		for i := range doc.Variables {
+			v := &doc.Variables[i]
+			if v.LowerName == lowerName && v.FuncName == funcLower && v.Scope == parser.ScopeImplicitLocal {
+				return v, doc
+			}
+		}
+	}
+
+	// 5. Optional workspace-wide fallback.
+	if fallbackToWorkspace {
+		for _, entry := range s.ws.FindVariables(lowerName) {
+			if entry.Var != nil && isGlobalVarScope(entry.Scope, entry.FuncName) {
+				srcDoc, _ := s.ws.GetDocument(entry.URI)
+				return entry.Var, srcDoc
+			}
+		}
+	}
+
+	return nil, nil
+}
+
+func (s *Server) resolveUserFunction(
+	doc *parser.Document,
+	uri protocol.DocumentURI,
+	lowerName string,
+	fallbackToWorkspace bool,
+) (*parser.FuncDecl, *parser.Document) {
+	if lowerName == "" {
+		return nil, nil
+	}
+
+	// 1. Current document.
+	for i := range doc.Functions {
+		if doc.Functions[i].LowerName == lowerName {
+			return &doc.Functions[i], doc
+		}
+	}
+
+	// 2. Downward `#include` documents.
+	selfKey := workspace.CanonicalURI(doc.URI)
+	downward, siblings := s.ws.ScopedDocuments(uri)
+
+	for _, d := range downward {
+		if d == nil || workspace.CanonicalURI(d.URI) == selfKey {
+			continue
+		}
+		for i := range d.Functions {
+			if d.Functions[i].LowerName == lowerName {
+				return &d.Functions[i], d
+			}
+		}
+	}
+
+	// 3. Sibling modules.
+	for _, d := range siblings {
+		if d == nil {
+			continue
+		}
+		for i := range d.Functions {
+			if d.Functions[i].LowerName == lowerName {
+				return &d.Functions[i], d
+			}
+		}
+	}
+
+	// 4. Optional workspace fallback.
+	if fallbackToWorkspace {
+		for _, entry := range s.ws.FindFunctions(lowerName) {
+			if entry.Func != nil {
+				srcDoc, _ := s.ws.GetDocument(entry.URI)
+				return entry.Func, srcDoc
+			}
+		}
+	}
+
+	return nil, nil
+}
+
+func formatUserFuncHover(fn parser.FuncDecl, srcDoc *parser.Document) string {
+	var b strings.Builder
+	b.WriteString("```autoit\n")
+	b.WriteString(formatFuncSignature(fn))
+	b.WriteString("\n```")
+
+	if fn.DocComment != "" {
+		b.WriteString("\n\n")
+		b.WriteString(fn.DocComment)
+	}
+	if srcDoc != nil && srcDoc.URI != "" {
+		if base := displayFileName(srcDoc.URI); base != "" {
+			b.WriteString("\n\n*Defined in `")
+			b.WriteString(base)
+			b.WriteString("`*")
+		}
+	}
+	return b.String()
+}
+
+// handleSignatureHelp implements `textDocument/signatureHelp`.
+func (s *Server) handleSignatureHelp(ctx context.Context, params protocol.SignatureHelpParams) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	uri := params.TextDocument.URI
+	pos := params.Position
+	doc, ok := s.ws.GetDocument(uri)
+	if !ok || doc == nil {
+		return nil, nil
+	}
+
+	callee, activeParam, ok := doc.CallContextAt(pos.Line, pos.Character)
+	if !ok || callee == "" {
+		return nil, nil
+	}
+
+	s.ws.EnsureIncludedIndexed(uri, defaultIncludeDepth)
+	lowerCallee := strings.ToLower(callee)
+
+	// 1. User / included / workspace functions take priority over builtins.
+	if fn, srcDoc := s.resolveUserFunction(doc, uri, lowerCallee, true); fn != nil {
+		return buildUserSignatureHelp(*fn, srcDoc, activeParam), nil
+	}
+
+	// 2. Built-in / UDF / WinAPIEx functions.
+	if entry, found := s.builtins.LookupFunction(callee); found {
+		return buildBuiltinSignatureHelp(entry, activeParam), nil
+	}
+
+	return nil, nil
+}
+
+func buildUserSignatureHelp(fn parser.FuncDecl, srcDoc *parser.Document, activeParam int) *protocol.SignatureHelp {
+	paramInfos := make([]protocol.ParameterInformation, 0, len(fn.Params))
+	paramLabels := make([]string, 0, len(fn.Params))
+
+	for _, p := range fn.Params {
+		lbl := formatParam(p)
+		paramLabels = append(paramLabels, lbl)
+		paramInfos = append(paramInfos, protocol.ParameterInformation{
+			Label: lbl,
+		})
+	}
+
+	clamped := clampActiveParam(activeParam, len(paramInfos))
+	sigLabel := fn.Name + "(" + strings.Join(paramLabels, ", ") + ")"
+
+	var docParts []string
+	if fn.DocComment != "" {
+		docParts = append(docParts, fn.DocComment)
+	}
+	if srcDoc != nil && srcDoc.URI != "" {
+		if base := displayFileName(srcDoc.URI); base != "" {
+			docParts = append(docParts, fmt.Sprintf("*Defined in `%s`*", base))
+		}
+	}
+
+	sig := protocol.SignatureInformation{
+		Label:           sigLabel,
+		Parameters:      paramInfos,
+		ActiveParameter: &clamped,
+	}
+	if len(docParts) > 0 {
+		sig.Documentation = protocol.MarkupContent{
+			Kind:  protocol.MarkupKindMarkdown,
+			Value: strings.Join(docParts, "\n\n"),
+		}
+	}
+
+	return &protocol.SignatureHelp{
+		Signatures:      []protocol.SignatureInformation{sig},
+		ActiveSignature: 0,
+		ActiveParameter: clamped,
+	}
+}
+
+func buildBuiltinSignatureHelp(entry *builtins.SignatureEntry, activeParam int) *protocol.SignatureHelp {
+	paramInfos := make([]protocol.ParameterInformation, 0, len(entry.Params))
+	for _, p := range entry.Params {
+		info := protocol.ParameterInformation{
+			Label: p.Label,
+		}
+		if p.Documentation != "" {
+			info.Documentation = protocol.MarkupContent{
+				Kind:  protocol.MarkupKindMarkdown,
+				Value: p.Documentation,
+			}
+		}
+		paramInfos = append(paramInfos, info)
+	}
+
+	clamped := clampActiveParam(activeParam, len(paramInfos))
+
+	var docBuilder strings.Builder
+	if entry.Documentation != "" {
+		docBuilder.WriteString(entry.Documentation)
+	}
+	if entry.RequiredInclude != "" && !strings.Contains(strings.ToLower(entry.Documentation), strings.ToLower(entry.RequiredInclude)) {
+		if docBuilder.Len() > 0 {
+			docBuilder.WriteString("\n\n")
+		}
+		docBuilder.WriteString("```autoit\n#include <")
+		docBuilder.WriteString(entry.RequiredInclude)
+		docBuilder.WriteString(">\n```")
+	}
+
+	sig := protocol.SignatureInformation{
+		Label:           entry.Label,
+		Parameters:      paramInfos,
+		ActiveParameter: &clamped,
+	}
+	if docBuilder.Len() > 0 {
+		sig.Documentation = protocol.MarkupContent{
+			Kind:  protocol.MarkupKindMarkdown,
+			Value: docBuilder.String(),
+		}
+	}
+
+	return &protocol.SignatureHelp{
+		Signatures:      []protocol.SignatureInformation{sig},
+		ActiveSignature: 0,
+		ActiveParameter: clamped,
+	}
+}
+
+func clampActiveParam(activeParam, paramCount int) int {
+	if paramCount <= 0 || activeParam < 0 {
+		return 0
+	}
+	if activeParam >= paramCount {
+		return paramCount - 1
+	}
+	return activeParam
+}
+
+func formatParam(p parser.ParamDecl) string {
+	var parts []string
+	if p.Const {
+		parts = append(parts, "Const")
+	}
+	if p.ByRef {
+		parts = append(parts, "ByRef")
+	}
+	parts = append(parts, p.Name)
+	out := strings.Join(parts, " ")
+	if p.HasDefault && p.DefaultText != "" {
+		out += " = " + p.DefaultText
+	}
+	return out
+}
+
+func formatFuncParamsOnly(fn parser.FuncDecl) string {
+	if len(fn.Params) == 0 {
+		return "()"
+	}
+	parts := make([]string, len(fn.Params))
+	for i, p := range fn.Params {
+		parts[i] = formatParam(p)
+	}
+	return "(" + strings.Join(parts, ", ") + ")"
+}
+
+func formatFuncSignature(fn parser.FuncDecl) string {
+	prefix := "Func "
+	if fn.Volatile {
+		prefix = "Volatile Func "
+	}
+	return prefix + fn.Name + formatFuncParamsOnly(fn)
+}
+
+func displayFileName(uri protocol.DocumentURI) string {
+	if p := workspace.URIToPath(uri); p != "" {
+		return filepath.Base(p)
+	}
+	trimmed := strings.TrimSpace(uri)
+	if trimmed == "" {
+		return ""
+	}
+	return path.Base(trimmed)
+}
+
+func lineTextBeforeCursor(doc *parser.Document, line, char int) string {
+	if doc == nil || doc.Lines == nil {
+		return ""
+	}
+	if line < 0 || line >= doc.Lines.LineCount() {
+		return ""
+	}
+	src := doc.Lines.Source()
+	startOff := doc.Lines.LineStartOffset(line)
+	cursorOff := doc.Lines.OffsetAt(line, char)
+	if startOff < 0 {
+		startOff = 0
+	}
+	if cursorOff < startOff {
+		cursorOff = startOff
+	}
+	if cursorOff > len(src) {
+		cursorOff = len(src)
+	}
+	return src[startOff:cursorOff]
+}
+
+// isInsideAutoItString reports whether the end of linePrefix is inside an unclosed
+// AutoIt3 single- or double-quoted string literal (handling doubled quote escapes).
+func isInsideAutoItString(linePrefix string) bool {
+	var quote byte
+	for i := 0; i < len(linePrefix); i++ {
+		c := linePrefix[i]
+		if quote != 0 {
+			if c == quote {
+				if i+1 < len(linePrefix) && linePrefix[i+1] == quote {
+					i++ // doubled quote escape inside string
+					continue
+				}
+				quote = 0
+			}
+			continue
+		}
+		if c == ';' {
+			return false
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+		}
+	}
+	return quote != 0
+}
+
+// extractDotMapAccess detects a trailing `$mapName.<partialKey>` expression in linePrefix
+// and returns the `$mapName` (e.g. "$mUser").
+func extractDotMapAccess(linePrefix string) (string, bool) {
+	i := len(linePrefix)
+	// Skip optional partial key identifier after '.'.
+	for i > 0 && isIdentChar(linePrefix[i-1]) {
+		i--
+	}
+	if i == 0 || linePrefix[i-1] != '.' {
+		return "", false
+	}
+	dotIdx := i - 1
+
+	// Walk back over the variable name before '.'.
+	nameEnd := dotIdx
+	nameStart := nameEnd
+	for nameStart > 0 && isIdentChar(linePrefix[nameStart-1]) {
+		nameStart--
+	}
+	if nameStart == nameEnd || nameStart == 0 || linePrefix[nameStart-1] != '$' {
+		return "", false
+	}
+	dollarIdx := nameStart - 1
+	if dollarIdx > 0 && isIdentChar(linePrefix[dollarIdx-1]) {
+		return "", false
+	}
+	return linePrefix[dollarIdx:nameEnd], true
+}
+
+func endsWithDotAccess(linePrefix string) bool {
+	i := len(linePrefix)
+	for i > 0 && isIdentChar(linePrefix[i-1]) {
+		i--
+	}
+	return i > 0 && linePrefix[i-1] == '.'
+}
+
+func leadingPrefixSigil(linePrefix string) byte {
+	i := len(linePrefix)
+	for i > 0 && (isIdentChar(linePrefix[i-1]) || linePrefix[i-1] == '-') {
+		// Allow '-' for directives like `#include-once`, `#comments-start`.
+		if linePrefix[i-1] == '-' {
+			// Only consume '-' if there is a '#' earlier in the current non-space token.
+			j := i - 1
+			for j > 0 && (isIdentChar(linePrefix[j-1]) || linePrefix[j-1] == '-') {
+				j--
+			}
+			if j > 0 && linePrefix[j-1] == '#' {
+				i = j
+				break
+			}
+			break
+		}
+		i--
+	}
+	if i == 0 {
+		return 0
+	}
+	sigil := linePrefix[i-1]
+	if sigil == '#' || sigil == '@' || sigil == '$' {
+		if i-1 == 0 || !isIdentChar(linePrefix[i-2]) {
+			return sigil
+		}
+	}
+	return 0
+}

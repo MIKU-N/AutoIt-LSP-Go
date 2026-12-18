@@ -97,7 +97,7 @@ export function isAnyAbsolutePath(p: string): boolean {
   return isWindowsAbsolutePath(p) || path.isAbsolute(p);
 }
 
-function getPathOps(samplePath: string): path.PlatformPath {
+function getPathOps(samplePath: string): typeof path.win32 | typeof path.posix {
   if (process.platform === 'win32' || isWindowsAbsolutePath(samplePath)) {
     return path.win32;
   }

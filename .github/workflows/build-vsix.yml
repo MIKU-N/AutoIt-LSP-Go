@@ -157,8 +157,12 @@ jobs:
 
           UNPACK_DIR="${RUNNER_TEMP}/vsix-unpacked"
           rm -rf "${UNPACK_DIR}"
-          mkdir -p "${UNPACK_DIR}"
-          unzip -q "${VSIX}" -d "${UNPACK_DIR}"
+          VSIX="${VSIX}" UNPACK_DIR="${UNPACK_DIR}" pwsh -NoProfile -Command '
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $src = (Resolve-Path -LiteralPath $env:VSIX).Path
+            $dst = [System.IO.Path]::GetFullPath($env:UNPACK_DIR)
+            [System.IO.Compression.ZipFile]::ExtractToDirectory($src, $dst)
+          '
 
           BIN="${UNPACK_DIR}/extension/bin/autoit-lsp.exe"
           test -f "${BIN}"

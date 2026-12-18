@@ -375,7 +375,7 @@ async function run() {
   // 5. DocumentLink: clickable #include links
   {
     const links = await vscode.commands.executeCommand(
-      'vscode.executeDocumentLinkProvider',
+      'vscode.executeLinkProvider',
       mainUri,
     );
     assert.ok(Array.isArray(links) && links.length >= 2, `Expected >=2 DocumentLinks, got: ${links?.length}`);

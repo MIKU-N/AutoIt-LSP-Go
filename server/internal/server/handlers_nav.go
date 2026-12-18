@@ -442,6 +442,8 @@ func (s *Server) handleReferences(ctx context.Context, params protocol.Reference
 		return []protocol.Location{}, nil
 	}
 
+	s.ws.EnsureIncludedIndexed(uri, defaultIncludeDepth)
+
 	return s.collectSymbolLocations(doc, uri, pos.Line, tok, params.Context.IncludeDeclaration), nil
 }
 
@@ -649,6 +651,9 @@ func (s *Server) handleDocumentSymbol(ctx context.Context, params protocol.Docum
 
 	// 1. Functions with Param + Local children.
 	for _, fn := range doc.Functions {
+		if fn.Name == "" {
+			continue
+		}
 		fnRange := toProtoRange(fn.Range)
 		fnSel := clampRangeInside(fnRange, toProtoRange(fn.SelectionRange))
 
@@ -656,6 +661,9 @@ func (s *Server) handleDocumentSymbol(ctx context.Context, params protocol.Docum
 		seenChild := make(map[string]bool)
 
 		for _, p := range fn.Params {
+			if p.Name == "" {
+				continue
+			}
 			pRange := clampRangeInside(fnRange, toProtoRange(p.Range))
 			pSel := clampRangeInside(pRange, toProtoRange(p.SelectionRange))
 			kind := protocol.SymbolKindVariable
@@ -678,6 +686,9 @@ func (s *Server) handleDocumentSymbol(ctx context.Context, params protocol.Docum
 		}
 
 		for _, v := range varsByFunc[fn.LowerName] {
+			if v.Name == "" {
+				continue
+			}
 			if v.Scope == parser.ScopeParam && seenChild["param:"+v.LowerName] {
 				continue
 			}
@@ -713,6 +724,9 @@ func (s *Server) handleDocumentSymbol(ctx context.Context, params protocol.Docum
 
 	// 2. Script-level Global/Const/Enum/Map variables.
 	for _, v := range topLevelVars {
+		if v.Name == "" {
+			continue
+		}
 		vRange := toProtoRange(v.Range)
 		vSel := clampRangeInside(vRange, toProtoRange(v.SelectionRange))
 		var keyChildren []protocol.DocumentSymbol
@@ -1054,6 +1068,8 @@ func (s *Server) handleRename(ctx context.Context, params protocol.RenameParams)
 	if err != nil {
 		return nil, protocol.NewError(protocol.CodeInvalidParams, err.Error())
 	}
+
+	s.ws.EnsureIncludedIndexed(uri, defaultIncludeDepth)
 
 	locs := s.collectSymbolLocations(doc, uri, params.Position.Line, tok, true)
 	changes := make(map[protocol.DocumentURI][]protocol.TextEdit)

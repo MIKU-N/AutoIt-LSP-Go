@@ -1,0 +1,11 @@
+{
+  "name": "e2e-harness",
+  "displayName": "AutoIt LSP Go E2E Harness",
+  "description": "Empty harness extension so VS Code loads MIKU-N.autoit-lsp-go exclusively from the installed VSIX.",
+  "version": "0.0.1",
+  "publisher": "miku-n-e2e",
+  "private": true,
+  "engines": {
+    "vscode": "^1.90.0"
+  }
+}

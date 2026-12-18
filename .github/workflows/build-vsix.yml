@@ -110,6 +110,10 @@ jobs:
           unzip -l "${VSIX}"
           unzip -l "${VSIX}" | grep -q "extension/bin/autoit-lsp.exe"
           unzip -l "${VSIX}" | grep -q "extension/dist/extension.js"
+          if unzip -l "${VSIX}" | grep -q "extension/test/"; then
+            echo "ERROR: test/ directory must not be packaged in VSIX"
+            exit 1
+          fi
 
       - name: Upload VSIX artifact
         uses: actions/upload-artifact@v4
@@ -118,9 +122,101 @@ jobs:
           path: autoit-lsp-go-*.vsix
           if-no-files-found: error
 
+  e2e-windows-vsix:
+    name: E2E Windows VS Code VSIX
+    needs: package
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: 'npm'
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Download VSIX artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: autoit-lsp-go-vsix
+          path: vsix-artifact
+
+      - name: Smoke-test packaged autoit-lsp.exe (--version and --stdio)
+        id: smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          VSIX="$(ls vsix-artifact/autoit-lsp-go-*.vsix | head -n 1)"
+          test -f "${VSIX}"
+          echo "vsix=${VSIX}" >> "$GITHUB_OUTPUT"
+
+          UNPACK_DIR="${RUNNER_TEMP}/vsix-unpacked"
+          rm -rf "${UNPACK_DIR}"
+          mkdir -p "${UNPACK_DIR}"
+          unzip -q "${VSIX}" -d "${UNPACK_DIR}"
+
+          BIN="${UNPACK_DIR}/extension/bin/autoit-lsp.exe"
+          test -f "${BIN}"
+          echo "Packaged binary version: $("${BIN}" --version)"
+
+          node -e '
+            const { spawn } = require("node:child_process");
+            const frame = obj => {
+              const s = JSON.stringify(obj);
+              return `Content-Length: ${Buffer.byteLength(s, "utf8")}\r\n\r\n${s}`;
+            };
+            const bin = process.argv[1];
+            const child = spawn(bin, ["--stdio"], { stdio: ["pipe", "pipe", "pipe"] });
+            let out = "";
+            let err = "";
+            let step = 0;
+            const timer = setTimeout(() => {
+              child.kill();
+              console.error("Timed out waiting for --stdio handshake", { step, out, err });
+              process.exit(1);
+            }, 15000);
+            child.stderr.on("data", chunk => { err += chunk.toString("utf8"); });
+            child.stdout.on("data", chunk => {
+              out += chunk.toString("utf8");
+              if (step === 0 && out.includes("\"capabilities\"")) {
+                step = 1;
+                child.stdin.write(frame({ jsonrpc: "2.0", id: 2, method: "shutdown", params: null }));
+              } else if (step === 1 && out.includes("\"id\":2")) {
+                step = 2;
+                child.stdin.write(frame({ jsonrpc: "2.0", method: "exit", params: null }));
+                child.stdin.end();
+              }
+            });
+            child.on("close", code => {
+              clearTimeout(timer);
+              if (code !== 0 || step !== 2) {
+                console.error("autoit-lsp.exe --stdio failed", { code, step, out, err });
+                process.exit(1);
+              }
+              console.log("autoit-lsp.exe --stdio interactive smoke test passed.");
+            });
+            child.stdin.write(frame({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "initialize",
+              params: { processId: null, rootUri: null, capabilities: {} }
+            }));
+          ' "${BIN}"
+
+      - name: Run Windows VS Code VSIX E2E tests
+        shell: bash
+        env:
+          VSIX_PATH: ${{ steps.smoke.outputs.vsix }}
+        run: npm run test:e2e:vsix -- --vsix "${VSIX_PATH}"
+
   release:
     name: Create GitHub Release
-    needs: package
+    needs: [package, e2e-windows-vsix]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

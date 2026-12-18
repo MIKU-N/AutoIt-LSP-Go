@@ -5,7 +5,6 @@ import {
   DidChangeConfigurationNotification,
   LanguageClient,
   State,
-  TransportKind,
 } from 'vscode-languageclient/node';
 import type {
   Executable,
@@ -153,7 +152,6 @@ async function startLanguageClient(
   const executable: Executable = {
     command: resolution.binaryPath,
     args: [],
-    transport: TransportKind.stdio,
     options: {
       env: { ...process.env },
     },

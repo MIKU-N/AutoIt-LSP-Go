@@ -2,6 +2,7 @@
 server/**
 client/**
 scripts/**
+test/**
 node_modules/**
 .github/**
 .vscode/**

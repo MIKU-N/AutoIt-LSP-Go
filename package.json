@@ -668,6 +668,7 @@
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm run build",
     "package": "npm run build && vsce package",
+    "test:e2e:vsix": "node test/e2e/runVsixTest.mjs",
     "vscode:prepublish": "npm run build"
   },
   "dependencies": {
@@ -677,6 +678,7 @@
   "devDependencies": {
     "@types/node": "^26.0.0",
     "@types/vscode": "^1.90.0",
+    "@vscode/test-electron": "^2.4.1",
     "@vscode/vsce": "^3.2.1",
     "esbuild": "^0.25.0",
     "typescript": "^5.7.0"

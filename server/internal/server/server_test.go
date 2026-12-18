@@ -1395,3 +1395,64 @@ func TestDiagnosticsFallbackSyntaxErrorsWithoutCheckPath(t *testing.T) {
 		t.Fatalf("expected 0 diagnostics after didClose, got %+v", p.Diagnostics)
 	}
 }
+
+func TestVSCodeClientCompatibility(t *testing.T) {
+	h := newTestHarness(t, Options{})
+
+	// Initialize using Windows percent-encoded drive URI (`file:///c%3A/...`) like VS Code sends on Windows.
+	winRootURI := "file:///c%3A/Users/Dev/AutoItProj"
+	var initRes protocol.InitializeResult
+	h.callOK("initialize", protocol.InitializeParams{
+		RootURI: winRootURI,
+		WorkspaceFolders: []protocol.WorkspaceFolder{
+			{URI: winRootURI, Name: "AutoItProj"},
+		},
+		InitializationOptions: json.RawMessage(`{"autoit":{"enableDiagnostics":false,"workspace":{"enableBackgroundIndex":false},"includePaths":["C:\\CustomLib"]}}`),
+	}, &initRes)
+	h.notify("initialized", struct{}{})
+
+	// Unknown / trace notifications from vscode-languageclient@9 must be silently ignored.
+	h.notify("$/setTrace", map[string]any{"value": "verbose"})
+	h.notify("custom/unknownNotification", map[string]any{"foo": "bar"})
+
+	// Null, empty, and partial didChangeConfiguration payloads must not reset existing settings.
+	h.notify("workspace/didChangeConfiguration", protocol.DidChangeConfigurationParams{
+		Settings: json.RawMessage(`null`),
+	})
+	h.notify("workspace/didChangeConfiguration", protocol.DidChangeConfigurationParams{
+		Settings: json.RawMessage(`{}`),
+	})
+	h.notify("workspace/didChangeConfiguration", protocol.DidChangeConfigurationParams{
+		Settings: json.RawMessage(`{"autoit":{"lsp":{"logLevel":"debug"}}}`),
+	})
+
+	// Open with percent-encoded lowercase drive URI, query definition with canonical uppercase drive URI.
+	openURI := "file:///c%3A/Users/Dev/AutoItProj/main.au3"
+	queryURI := "file:///C:/Users/Dev/AutoItProj/main.au3"
+	src := "Func WinHelper($v)\n    Return $v\nEndFunc\nWinHelper(1)\n"
+	h.didOpen(openURI, 1, src)
+
+	var locs []protocol.Location
+	h.callOK("textDocument/definition", protocol.DefinitionParams{
+		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+			TextDocument: protocol.TextDocumentIdentifier{URI: queryURI},
+			Position:     posOf(t, src, "WinHelper(1)"),
+		},
+	}, &locs)
+	if len(locs) != 1 || locs[0].Range.Start.Line != 0 {
+		t.Fatalf("expected definition via Windows drive URI normalization, got %+v", locs)
+	}
+
+	// Verify partial config update preserved earlier includePaths and enableDiagnostics=false.
+	cfg := h.srv.getSettings()
+	if cfg.EnableDiagnostics {
+		t.Fatalf("expected partial didChangeConfiguration to preserve EnableDiagnostics=false")
+	}
+	if len(cfg.IncludePaths) != 1 || cfg.IncludePaths[0] != `C:\CustomLib` {
+		t.Fatalf("expected partial didChangeConfiguration to preserve IncludePaths, got %+v", cfg.IncludePaths)
+	}
+	if cfg.LSP.LogLevel != "debug" {
+		t.Fatalf("expected partial didChangeConfiguration to apply logLevel=debug, got %q", cfg.LSP.LogLevel)
+	}
+}
+

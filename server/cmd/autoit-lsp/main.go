@@ -22,10 +22,15 @@ func main() {
 }
 
 func run(args []string) int {
+	return runWithIO(args, os.Stdin, os.Stdout, os.Stderr)
+}
+
+func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("autoit-lsp", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
+	fs.SetOutput(stderr)
 
 	showVersion := fs.Bool("version", false, "Print version information and exit")
+	_ = fs.Bool("stdio", false, "Use stdio transport (default)")
 	logFilePath := fs.String("log-file", "", "Optional file path for server logs (defaults to stderr)")
 
 	if err := fs.Parse(args); err != nil {
@@ -33,16 +38,16 @@ func run(args []string) int {
 	}
 
 	if *showVersion {
-		fmt.Printf("autoit-lsp %s\n", version)
+		fmt.Fprintf(stdout, "autoit-lsp %s\n", version)
 		return 0
 	}
 
-	var logWriter io.Writer = os.Stderr
+	logWriter := stderr
 	var logFile *os.File
 	if *logFilePath != "" {
 		f, err := os.OpenFile(*logFilePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "[autoit-lsp] warning: failed to open log file %q: %v (falling back to stderr)\n", *logFilePath, err)
+			fmt.Fprintf(stderr, "[autoit-lsp] warning: failed to open log file %q: %v (falling back to stderr)\n", *logFilePath, err)
 		} else {
 			logFile = f
 			logWriter = f
@@ -63,7 +68,7 @@ func run(args []string) int {
 	})
 	defer srv.Close()
 
-	conn := protocol.NewConn(os.Stdin, os.Stdout, srv)
+	conn := protocol.NewConn(stdin, stdout, srv)
 	srv.AttachConn(conn)
 
 	if err := conn.Serve(ctx); err != nil {

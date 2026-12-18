@@ -353,3 +353,64 @@ func TestConnNotificationOrderingAndConcurrentNotify(t *testing.T) {
 		t.Errorf("Serve: %v", err)
 	}
 }
+
+func TestConnUnknownNotificationProducesNoResponse(t *testing.T) {
+	clientToServerR, clientToServerW := io.Pipe()
+	serverToClientR, serverToClientW := io.Pipe()
+
+	handler := HandlerFunc(func(ctx context.Context, req *RequestMessage) (any, error) {
+		switch req.Method {
+		case "ping":
+			return "pong", nil
+		default:
+			// Even if a handler returns a JSON-RPC error for an unknown notification
+			// (e.g. `$/setTrace`), Conn must NOT emit any response on the wire.
+			return nil, NewError(CodeMethodNotFound, "method not found: "+req.Method)
+		}
+	})
+
+	conn := NewConn(clientToServerR, serverToClientW, handler)
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- conn.Serve(context.Background())
+		_ = serverToClientW.Close()
+	}()
+
+	for _, msg := range []any{
+		map[string]any{"jsonrpc": "2.0", "method": "$/setTrace", "params": map[string]any{"value": "verbose"}},
+		map[string]any{"jsonrpc": "2.0", "method": "$/unknownNotification", "params": map[string]any{}},
+		map[string]any{"jsonrpc": "2.0", "id": 42, "method": "ping"},
+	} {
+		b, err := json.Marshal(msg)
+		if err != nil {
+			t.Fatalf("Marshal: %v", err)
+		}
+		if err := WriteFrame(clientToServerW, b); err != nil {
+			t.Fatalf("WriteFrame: %v", err)
+		}
+	}
+
+	clientReader := bufio.NewReader(serverToClientR)
+	frame, err := ReadFrame(clientReader)
+	if err != nil {
+		t.Fatalf("ReadFrame: %v", err)
+	}
+	var resp Message
+	if err := json.Unmarshal(frame, &resp); err != nil {
+		t.Fatalf("Unmarshal resp: %v", err)
+	}
+	if CanonicalID(resp.ID) != "42" || resp.Error != nil {
+		t.Fatalf("expected first wire frame to be ping response id=42, got %s", frame)
+	}
+	if string(resp.Result) != `"pong"` {
+		t.Errorf("resp.Result = %s, want \"pong\"", resp.Result)
+	}
+
+	_ = clientToServerW.Close()
+	if _, err := ReadFrame(clientReader); !errors.Is(err, io.EOF) {
+		t.Errorf("expected EOF after single ping response (no extra notification replies), got err=%v", err)
+	}
+	if err := <-serveDone; err != nil {
+		t.Errorf("Serve: %v", err)
+	}
+}

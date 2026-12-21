@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -56,7 +57,6 @@ func NewIPCServer(token string) (IPCServer, error) {
 
 	closeEv, err := windows.CreateEvent(nil, 1, 0, nil)
 	if err != nil {
-		_, _ = windows.LocalFree(windows.Handle(unsafe.Pointer(sd)))
 		return nil, fmt.Errorf("create pipe close event: %w", err)
 	}
 
@@ -75,7 +75,6 @@ func NewIPCServer(token string) (IPCServer, error) {
 	first, err := srv.createPipeInstance(true)
 	if err != nil {
 		_ = windows.CloseHandle(closeEv)
-		_, _ = windows.LocalFree(windows.Handle(unsafe.Pointer(sd)))
 		return nil, err
 	}
 	srv.nextHandle = first
@@ -123,6 +122,7 @@ func (s *winPipeServer) createPipeInstance(first bool) (windows.Handle, error) {
 		0,
 		&s.sa,
 	)
+	runtime.KeepAlive(s)
 	if err != nil {
 		return windows.InvalidHandle, fmt.Errorf("CreateNamedPipe(%s): %w", s.address, err)
 	}
@@ -287,15 +287,17 @@ func (s *winPipeServer) Close() error {
 		_ = windows.CloseHandle(h)
 	}
 
-	// Wait for all active Accept() calls to finish using closeEvent and sd before freeing them.
+	// Wait for all active Accept() calls to finish using closeEvent and sd before clearing them.
 	s.acceptMu.Lock()
 	defer s.acceptMu.Unlock()
 
 	s.mu.Lock()
 	remainingH := s.nextHandle
 	s.nextHandle = 0
-	sd := s.sd
+	// s.sd is allocated on the Go heap by windows.SecurityDescriptorFromString (which already
+	// calls LocalFree on the temporary Win32 buffer), so it must be left to the Go GC.
 	s.sd = nil
+	s.sa.SecurityDescriptor = nil
 	s.closeEvent = windows.InvalidHandle
 	s.mu.Unlock()
 
@@ -305,9 +307,6 @@ func (s *winPipeServer) Close() error {
 	}
 	if closeEv != 0 && closeEv != windows.InvalidHandle {
 		_ = windows.CloseHandle(closeEv)
-	}
-	if sd != nil {
-		_, _ = windows.LocalFree(windows.Handle(unsafe.Pointer(sd)))
 	}
 	return nil
 }

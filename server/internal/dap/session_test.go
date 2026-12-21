@@ -1372,12 +1372,12 @@ func TestSessionErrorStdOutRemapping(t *testing.T) {
 		t.Fatalf("could not locate $undeclaredVar line in shadow file")
 	}
 
-	rawErrLine := fmt.Sprintf("%q (%d) : ==> Variable used without being declared.:\n", plan.ShadowEntryPath, shadowLineNum)
+	rawErrLine := fmt.Sprintf("\"%s\" (%d) : ==> Variable used without being declared.:\n", plan.ShadowEntryPath, shadowLineNum)
 	onOut("stdout", rawErrLine)
 	proc.finish(1, nil)
 
 	out := h.waitOutputContaining("Variable used without being declared", 2*time.Second)
-	wantPrefix := fmt.Sprintf("%q (2) : ==>", scriptPath)
+	wantPrefix := fmt.Sprintf("\"%s\" (2) : ==>", scriptPath)
 	if !strings.Contains(out.Output, wantPrefix) {
 		t.Fatalf("expected remapped /ErrorStdOut containing %q, got %q", wantPrefix, out.Output)
 	}

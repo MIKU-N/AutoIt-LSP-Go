@@ -68,8 +68,8 @@ type IncludeStmt struct {
 
 // ParamDecl represents a single parameter in a Func header.
 type ParamDecl struct {
-	Name           string      // original casing, including leading '$'
-	LowerName      string      // lowercased Name
+	Name           string // original casing, including leading '$'
+	LowerName      string // lowercased Name
 	ByRef          bool
 	Const          bool
 	HasDefault     bool
@@ -80,8 +80,8 @@ type ParamDecl struct {
 
 // FuncDecl represents a `Func ... EndFunc` declaration.
 type FuncDecl struct {
-	Name           string      // original casing
-	LowerName      string      // lowercased Name
+	Name           string // original casing
+	LowerName      string // lowercased Name
 	Volatile       bool
 	Params         []ParamDecl
 	DocComment     string      // preceding `;` comment block / `#FUNCTION#` header
@@ -93,10 +93,10 @@ type FuncDecl struct {
 
 // VarDecl represents an explicit, parameter, loop, or implicit variable declaration.
 type VarDecl struct {
-	Name           string      // original casing, including leading '$'
-	LowerName      string      // lowercased Name
+	Name           string // original casing, including leading '$'
+	LowerName      string // lowercased Name
 	Scope          VarScope
-	Keywords       []string    // declaration keywords in source order (e.g. ["Global", "Const"])
+	Keywords       []string // declaration keywords in source order (e.g. ["Global", "Const"])
 	IsConst        bool
 	IsEnum         bool
 	IsMap          bool        // declared as empty map `$m[]`

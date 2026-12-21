@@ -3,21 +3,11 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { isExistingFile } from './config';
 import type { ResolvedAutoItConfig } from './config';
 import { decodeProcessOutput } from './processRunner';
 
 const TIDY_TIMEOUT_MS = 15_000;
-
-function isExistingFile(filePath: string): boolean {
-  if (!filePath) {
-    return false;
-  }
-  try {
-    return fs.statSync(filePath).isFile();
-  } catch {
-    return false;
-  }
-}
 
 export function canEnableTidyFormatter(config: ResolvedAutoItConfig): boolean {
   if (process.platform !== 'win32') {
@@ -108,7 +98,7 @@ function runTidyOnTempFile(
           // Ignore kill errors when already exited.
         }
       }
-      fail(new Error(`AutoIt Tidy timed out after ${TIDY_TIMEOUT_MS}ms.`));
+      fail(new Error(vscode.l10n.t('AutoIt Tidy timed out after {0}ms.', TIDY_TIMEOUT_MS)));
     }, TIDY_TIMEOUT_MS);
 
     child.stdout?.on('data', (chunk: Buffer) => {
@@ -119,7 +109,7 @@ function runTidyOnTempFile(
     });
 
     child.on('error', err => {
-      fail(new Error(`Failed to start AutoIt Tidy: ${err.message}`));
+      fail(new Error(vscode.l10n.t('Failed to start AutoIt Tidy: {0}', err.message)));
     });
 
     child.on('close', code => {
@@ -129,7 +119,12 @@ function runTidyOnTempFile(
       }
       const stderrText = decodeProcessOutput(Buffer.concat(stderrChunks), outputCodePage).trim();
       const stdoutText = decodeProcessOutput(Buffer.concat(stdoutChunks), outputCodePage).trim();
-      const details = stderrText || stdoutText || `Tidy exited with code ${code ?? 'unknown'}`;
+      const details =
+        stderrText ||
+        stdoutText ||
+        (code !== null
+          ? vscode.l10n.t('Tidy exited with code {0}.', code)
+          : vscode.l10n.t('Tidy exited with an unknown exit code.'));
       fail(new Error(details));
     });
   });
@@ -183,7 +178,9 @@ export class AutoItFormatterController implements vscode.Disposable {
 
     if (!canEnableTidyFormatter(this.config)) {
       void vscode.window.showErrorMessage(
-        'AutoIt Formatter requires Windows with valid autoit.aiPath and autoit.wrapperPath.',
+        vscode.l10n.t(
+          'AutoIt Formatter requires Windows with valid autoit.aiPath and autoit.wrapperPath.',
+        ),
       );
       return [];
     }
@@ -209,7 +206,7 @@ export class AutoItFormatterController implements vscode.Disposable {
 
       const formattedText = await fs.promises.readFile(tempFile, 'utf8');
       if (!formattedText || formattedText.trim().length === 0) {
-        throw new Error('Tidy produced empty output.');
+        throw new Error(vscode.l10n.t('Tidy produced empty output.'));
       }
 
       if (formattedText === originalText) {
@@ -220,7 +217,7 @@ export class AutoItFormatterController implements vscode.Disposable {
     } catch (err) {
       if (!token.isCancellationRequested) {
         const message = err instanceof Error ? err.message : String(err);
-        void vscode.window.showErrorMessage(`AutoIt Formatting Error: ${message}`);
+        void vscode.window.showErrorMessage(vscode.l10n.t('AutoIt Formatting Error: {0}', message));
       }
       return [];
     } finally {

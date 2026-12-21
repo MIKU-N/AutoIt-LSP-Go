@@ -30,6 +30,7 @@ var errMaxFilesReached = errors.New("workspace max files limit reached")
 // Config controls workspace scanning, include resolution, and sibling entry-point discovery.
 type Config struct {
 	Roots                 []string
+	StdIncludeDir         string
 	IncludePaths          []string
 	EntryPoints           []string
 	MaxFiles              int
@@ -105,10 +106,14 @@ type Workspace struct {
 	refIndex  map[string]map[string][]RefEntry
 
 	graph *IncludeGraph
+
+	stdlibOpMu sync.Mutex
+	stdlibMu   sync.RWMutex
+	stdlib     *stdlibSnapshot
 }
 
 // NewWorkspace creates a new Workspace configured with cfg.
-// If cfg.MaxFiles <= 0, DefaultMaxFiles (2000) is used.
+// A MaxFiles value of 0 disables the file cap; negative values default to DefaultMaxFiles (2000).
 func NewWorkspace(cfg Config) *Workspace {
 	normCfg := normalizeConfig(cfg)
 	return &Workspace{
@@ -132,7 +137,8 @@ func (w *Workspace) UpdateConfig(cfg Config) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if !stringSlicesEqual(w.cfg.IncludePaths, norm.IncludePaths) {
+	if !stringSlicesEqual(w.cfg.IncludePaths, norm.IncludePaths) ||
+		CanonicalPath(w.cfg.StdIncludeDir) != CanonicalPath(norm.StdIncludeDir) {
 		w.includeDirsVersion++
 	}
 	w.cfg = norm
@@ -499,9 +505,10 @@ func (w *Workspace) EnsureIncludedIndexed(uri protocol.DocumentURI, maxDepth int
 }
 
 // ScanWorkspace walks all configured workspace Roots using a bounded worker pool
-// (`min(runtime.NumCPU(), 4)`), indexing `.au3` files up to `Config.MaxFiles` while
-// skipping default excluded directories/files (`.git`, `node_modules`, `BackUp`,
-// `_old*.au3`, `.a3x`, `dist`, `build`), root `.gitignore` patterns, and `Config.ExcludeGlobs`.
+// (`min(runtime.NumCPU(), 4)`), indexing `.au3` files up to `Config.MaxFiles` (0 disables
+// the limit) while skipping default excluded directories/files (`.git`, `node_modules`,
+// `BackUp`, `_old*.au3`, `.a3x`, `dist`, `build`), root `.gitignore` patterns, and
+// `Config.ExcludeGlobs`.
 //
 // Walking stops immediately once MaxFiles is reached or ctx is cancelled. Open editor
 // buffers are never overwritten by disk scans.
@@ -518,7 +525,7 @@ func (w *Workspace) ScanWorkspace(ctx context.Context) error {
 		return nil
 	}
 	maxFiles := cfg.MaxFiles
-	if maxFiles <= 0 {
+	if maxFiles < 0 {
 		maxFiles = DefaultMaxFiles
 	}
 
@@ -609,7 +616,7 @@ func (w *Workspace) ScanWorkspace(ctx context.Context) error {
 			}
 			seen[canonPath] = struct{}{}
 
-			if queued >= maxFiles {
+			if maxFiles > 0 && queued >= maxFiles {
 				return errMaxFilesReached
 			}
 			queued++
@@ -623,7 +630,7 @@ func (w *Workspace) ScanWorkspace(ctx context.Context) error {
 				}
 			}
 
-			if queued >= maxFiles {
+			if maxFiles > 0 && queued >= maxFiles {
 				return errMaxFilesReached
 			}
 			return nil
@@ -942,11 +949,12 @@ func (w *Workspace) effectiveIncludeDirsAndVersion() ([]string, uint64) {
 	install := DetectAutoItInstall()
 
 	w.mu.RLock()
+	cfgStdDir := strings.TrimSpace(w.cfg.StdIncludeDir)
 	cfgPaths := cloneStrings(w.cfg.IncludePaths)
 	ver := w.includeDirsVersion
 	w.mu.RUnlock()
 
-	totalCap := len(cfgPaths) + len(install.UserIncludeDirs) + 1
+	totalCap := len(cfgPaths) + len(install.UserIncludeDirs) + 2
 	dirs := make([]string, 0, totalCap)
 	seen := make(map[string]struct{}, totalCap)
 
@@ -963,6 +971,7 @@ func (w *Workspace) effectiveIncludeDirsAndVersion() ([]string, uint64) {
 		dirs = append(dirs, d)
 	}
 
+	add(cfgStdDir)
 	add(install.StdIncludeDir)
 	for _, d := range install.UserIncludeDirs {
 		add(d)
@@ -1395,7 +1404,7 @@ func isSubsequence(needle, haystack string) bool {
 
 func normalizeConfig(cfg Config) Config {
 	out := cloneConfig(cfg)
-	if out.MaxFiles <= 0 {
+	if out.MaxFiles < 0 {
 		out.MaxFiles = DefaultMaxFiles
 	}
 	return out
@@ -1404,6 +1413,7 @@ func normalizeConfig(cfg Config) Config {
 func cloneConfig(cfg Config) Config {
 	return Config{
 		Roots:                 cloneStrings(cfg.Roots),
+		StdIncludeDir:         strings.TrimSpace(cfg.StdIncludeDir),
 		IncludePaths:          cloneStrings(cfg.IncludePaths),
 		EntryPoints:           cloneStrings(cfg.EntryPoints),
 		MaxFiles:              cfg.MaxFiles,

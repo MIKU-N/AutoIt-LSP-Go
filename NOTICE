@@ -1,23 +1,52 @@
-THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
+THIRD-PARTY SOFTWARE NOTICES AND LICENSE BOUNDARIES
 
-This project (`AutoIt-LSP-Go`) incorporates assets and static documentation data
+================================================================================
+1. Project License Scope — AutoIt-LSP-Go (MITNC-1.0)
+================================================================================
+
+Original source code, documentation, build/export scripts, tests, and original
+contributions of `AutoIt-LSP-Go` (Copyright (c) 2026 Rain (MIKU-N)) are
+licensed under the MIT + NO CLAUDE License (MITNC-1.0):
+  - SPDX Custom Identifier: LicenseRef-MITNC-1.0
+  - Canonical Text:         https://github.com/the-shop/mitnc/blob/main/LICENSE
+  - Local Full Text:        LICENSE
+
+License Boundary:
+MITNC-1.0 applies solely to the original works of `AutoIt-LSP-Go` authored by
+Rain (MIKU-N). Nothing in `LICENSE` purports to relicense, restrict, or
+supersede the copyrights or upstream open-source licenses of any third-party
+assets, derived upstream data, or external dependencies included in or used by
+this repository. Those third-party components remain governed by their
+respective original licenses.
+
+================================================================================
+2. Reused / Derived Third-Party Assets — AutoIt-VSCode (MIT License)
+================================================================================
+
+This repository incorporates assets and static documentation data reused or
 derived from the following third-party open-source project:
 
-================================================================================
-AutoIt-VSCode
-https://github.com/loganch/AutoIt-VSCode
-Copyright (c) 2018 Logan Hampton
-Licensed under the MIT License
-================================================================================
+  Project:    AutoIt-VSCode
+  Repository: https://github.com/loganch/AutoIt-VSCode
+  Copyright:  Copyright (c) 2018 Logan Hampton
+  License:    MIT License (SPDX-License-Identifier: MIT)
 
-Specifically, the following components in this repository are derived from or
-reused from `loganch/AutoIt-VSCode`:
-  - `syntaxes/` (AutoIt3 TextMate grammars and language configuration)
+Specifically, the following components in this repository are reused or derived
+from `loganch/AutoIt-VSCode` and remain licensed under the MIT License below:
+  - `syntaxes/` (AutoIt3 TextMate grammars, output grammar, and language
+    configuration)
   - `snippets/` (AutoIt3 code snippets and abbreviations)
   - `img/ai_icon.png` (Extension icon)
-  - `server/internal/builtins/data/builtins.json.gz` (Static built-in functions,
-    UDFs, WinAPIEx signatures, keywords, macros, constants, and directives
-    exported via `scripts/export-builtins.mjs`)
+  - `server/internal/builtins/data/builtins.json.gz` (Static built-in
+    functions, UDFs, WinAPIEx signatures, keywords, macros, constants, and
+    directives exported from `AutoIt-VSCode` via `scripts/export-builtins.mjs`)
+
+Note on boundary for the builtins dataset:
+The underlying static AutoIt3/UDF/WinAPIEx reference data exported from
+`loganch/AutoIt-VSCode` remains under the MIT License (Copyright (c) 2018 Logan
+Hampton). Original tooling and Go LSP code authored for `AutoIt-LSP-Go` (such
+as `scripts/export-builtins.mjs` and the Go packages under `server/`) are
+licensed under MITNC-1.0.
 
 Original MIT License text of AutoIt-VSCode:
 
@@ -42,3 +71,12 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+================================================================================
+3. External Open-Source Dependencies
+================================================================================
+
+Third-party Go modules (declared in `server/go.mod`, e.g., `golang.org/x/sys`)
+and Node.js packages (declared in `package.json` / `package-lock.json`, e.g.,
+`vscode-languageclient`, `iconv-lite`) remain licensed under their respective
+upstream open-source licenses and are not subject to MITNC-1.0.

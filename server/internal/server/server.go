@@ -20,8 +20,8 @@ import (
 )
 
 const (
-	defaultDebounceMs    = 400
-	defaultIncludeDepth  = 4
+	defaultDebounceMs     = 400
+	defaultIncludeDepth   = 4
 	defaultWorkspaceLimit = 200
 )
 
@@ -194,7 +194,6 @@ type Server struct {
 	conn   *protocol.Conn
 
 	stateMu          sync.RWMutex
-	initialized      bool
 	shutdownReceived bool
 	exitCode         int
 	roots            []string
@@ -206,6 +205,11 @@ type Server struct {
 	scanStopped bool
 	scanCancel  context.CancelFunc
 	scanWG      sync.WaitGroup
+
+	stdlibMu      sync.Mutex
+	stdlibStopped bool
+	stdlibCancel  context.CancelFunc
+	stdlibWG      sync.WaitGroup
 
 	diagMu      sync.Mutex
 	diagStopped bool
@@ -237,17 +241,17 @@ func New(opts Options) *Server {
 	diagCtx, diagCancel := context.WithCancel(context.Background())
 
 	s := &Server{
-		version:  ver,
-		logger:   logger,
-		execFunc: opts.ExecFunc,
-		builtins: builtins.Default(),
-		ws:       ws,
-		owners:   au3check.NewOwnerTracker(),
-		settings: cfg,
-		logLvl:   parseLogLevel(cfg.LSP.LogLevel),
-		timers:   make(map[string]*time.Timer),
-		diagGen:  make(map[string]uint64),
-		diagCtx:  diagCtx,
+		version:    ver,
+		logger:     logger,
+		execFunc:   opts.ExecFunc,
+		builtins:   builtins.Default(),
+		ws:         ws,
+		owners:     au3check.NewOwnerTracker(),
+		settings:   cfg,
+		logLvl:     parseLogLevel(cfg.LSP.LogLevel),
+		timers:     make(map[string]*time.Timer),
+		diagGen:    make(map[string]uint64),
+		diagCtx:    diagCtx,
 		diagCancel: diagCancel,
 	}
 
@@ -312,6 +316,18 @@ func (s *Server) stopBackgroundWork() {
 		scanCancel()
 	}
 	s.scanWG.Wait()
+
+	// Cancel background stdlib scan.
+	s.stdlibMu.Lock()
+	s.stdlibStopped = true
+	stdlibCancel := s.stdlibCancel
+	s.stdlibCancel = nil
+	s.stdlibMu.Unlock()
+
+	if stdlibCancel != nil {
+		stdlibCancel()
+	}
+	s.stdlibWG.Wait()
 }
 
 func (s *Server) getSettings() Settings {
@@ -352,6 +368,7 @@ func (s *Server) applyWorkspaceAndRunnerConfig() {
 
 	s.ws.UpdateConfig(workspace.Config{
 		Roots:                 roots,
+		StdIncludeDir:         workspace.DeriveStdIncludeDir(cfg.AIPath),
 		IncludePaths:          cfg.IncludePaths,
 		EntryPoints:           cfg.EntryPoints,
 		MaxFiles:              cfg.Workspace.MaxFiles,
@@ -487,6 +504,18 @@ func (s *Server) Handle(ctx context.Context, req *protocol.RequestMessage) (any,
 			return nil, err
 		}
 		return s.handleRename(ctx, params)
+	case "textDocument/codeAction":
+		var params protocol.CodeActionParams
+		if err := unmarshalParams(req.Params, &params); err != nil {
+			return nil, err
+		}
+		return s.handleCodeAction(ctx, params)
+	case "autoit/virtualDocument":
+		var params protocol.VirtualDocumentParams
+		if err := unmarshalParams(req.Params, &params); err != nil {
+			return nil, err
+		}
+		return s.handleVirtualDocument(ctx, params)
 
 	default:
 		// Ignore unknown notifications (such as `$/setTrace` or client extensions).
@@ -549,8 +578,11 @@ func (s *Server) handleInitialize(_ context.Context, raw json.RawMessage) (any, 
 			ReferencesProvider:      true,
 			DocumentSymbolProvider:  true,
 			WorkspaceSymbolProvider: true,
-			DocumentLinkProvider:    &protocol.DocumentLinkOptions{},
-			FoldingRangeProvider:    true,
+			CodeActionProvider: &protocol.CodeActionOptions{
+				CodeActionKinds: []protocol.CodeActionKind{protocol.CodeActionQuickFix},
+			},
+			DocumentLinkProvider: &protocol.DocumentLinkOptions{},
+			FoldingRangeProvider: true,
 			RenameProvider: &protocol.RenameOptions{
 				PrepareProvider: true,
 			},
@@ -563,14 +595,16 @@ func (s *Server) handleInitialize(_ context.Context, raw json.RawMessage) (any, 
 }
 
 func (s *Server) handleInitialized() {
-	s.stateMu.Lock()
-	s.initialized = true
+	s.stateMu.RLock()
 	enableBg := s.settings.Workspace.EnableBackgroundIndex
 	hasRoots := len(s.roots) > 0
-	s.stateMu.Unlock()
+	s.stateMu.RUnlock()
 
 	if enableBg && hasRoots {
 		s.startBackgroundScan()
+	}
+	if s.ws.StdlibIncludeDir() != "" {
+		s.startStdlibIndex()
 	}
 }
 
@@ -629,6 +663,54 @@ func (s *Server) startBackgroundScan() {
 	}()
 }
 
+func (s *Server) startStdlibIndex() {
+	s.stdlibMu.Lock()
+	if s.stdlibStopped {
+		s.stdlibMu.Unlock()
+		return
+	}
+	if s.stdlibCancel != nil {
+		s.stdlibCancel()
+	}
+	stdlibCtx, cancel := context.WithCancel(context.Background())
+	s.stdlibCancel = cancel
+	s.stdlibWG.Add(1)
+	s.stdlibMu.Unlock()
+
+	go func() {
+		defer s.stdlibWG.Done()
+		defer cancel()
+
+		start := time.Now()
+		if err := s.ws.ScanStdlib(stdlibCtx); err != nil {
+			if stdlibCtx.Err() == nil {
+				s.logWarn("background stdlib scan finished with error: %v", err)
+			}
+			return
+		}
+		fnCnt, constCnt := s.ws.StdlibCounts()
+		if fnCnt > 0 || constCnt > 0 {
+			s.logInfo("stdlib index complete: %d functions, %d constants indexed in %s",
+				fnCnt, constCnt, time.Since(start).Round(time.Millisecond))
+		}
+	}()
+}
+
+func (s *Server) handleVirtualDocument(ctx context.Context, params protocol.VirtualDocumentParams) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !builtins.IsBuiltinStubDocumentURI(params.URI) {
+		return nil, protocol.NewError(protocol.CodeInvalidParams, fmt.Sprintf("unknown virtual document URI: %s", params.URI))
+	}
+	stub := s.builtins.VirtualStub()
+	content := ""
+	if stub != nil {
+		content = stub.Content
+	}
+	return protocol.VirtualDocumentResult{Content: content}, nil
+}
+
 func (s *Server) handleDidChangeConfiguration(raw json.RawMessage) {
 	var params protocol.DidChangeConfigurationParams
 	if err := unmarshalParams(raw, &params); err != nil {
@@ -651,13 +733,20 @@ func (s *Server) handleDidChangeConfiguration(raw json.RawMessage) {
 	hasRoots := len(s.roots) > 0
 	s.stateMu.Unlock()
 
+	prevStdDir := s.ws.StdlibIncludeDir()
 	s.applyWorkspaceAndRunnerConfig()
+	nextStdDir := s.ws.StdlibIncludeDir()
 	s.logDebug("configuration updated (diagnostics=%v, onType=%v, debounceMs=%d)",
 		next.EnableDiagnostics, next.Diagnostics.OnType, next.Diagnostics.DebounceMs)
+
+	if workspace.CanonicalPath(prevStdDir) != workspace.CanonicalPath(nextStdDir) {
+		s.startStdlibIndex()
+	}
 
 	if !next.EnableDiagnostics {
 		s.clearAllDiagnostics()
 	} else if !prev.EnableDiagnostics ||
+		prev.AIPath != next.AIPath ||
 		prev.CheckPath != next.CheckPath ||
 		prev.OutputCodePage != next.OutputCodePage ||
 		!stringSlicesEqual(prev.IncludePaths, next.IncludePaths) {
@@ -734,7 +823,7 @@ func (s *Server) handleDidOpen(raw json.RawMessage) {
 	}
 
 	uri := params.TextDocument.URI
-	if uri == "" {
+	if uri == "" || builtins.IsVirtualStubURI(uri) {
 		return
 	}
 
@@ -754,7 +843,7 @@ func (s *Server) handleDidChange(raw json.RawMessage) {
 	}
 
 	uri := params.TextDocument.URI
-	if uri == "" {
+	if uri == "" || builtins.IsVirtualStubURI(uri) {
 		return
 	}
 
@@ -777,7 +866,7 @@ func (s *Server) handleDidSave(raw json.RawMessage) {
 	}
 
 	uri := params.TextDocument.URI
-	if uri == "" {
+	if uri == "" || builtins.IsVirtualStubURI(uri) {
 		return
 	}
 
@@ -803,7 +892,7 @@ func (s *Server) handleDidClose(raw json.RawMessage) {
 	}
 
 	uri := params.TextDocument.URI
-	if uri == "" {
+	if uri == "" || builtins.IsVirtualStubURI(uri) {
 		return
 	}
 
@@ -980,10 +1069,6 @@ func stringSlicesEqual(a, b []string) bool {
 		}
 	}
 	return true
-}
-
-func (s *Server) logError(format string, args ...any) {
-	s.logAt(logLevelError, "ERROR", format, args...)
 }
 
 func (s *Server) logWarn(format string, args ...any) {

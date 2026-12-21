@@ -78,15 +78,15 @@ function normalizeScriptKey(scriptPath: string): string {
 
 function validateExecutable(executable: string): string | null {
   if (!executable || executable.includes('\0')) {
-    return 'Executable path is empty or invalid.';
+    return vscode.l10n.t('Executable path is empty or invalid.');
   }
   try {
     const stat = fs.statSync(executable);
     if (!stat.isFile()) {
-      return `Executable path is not a file: "${executable}"`;
+      return vscode.l10n.t('Executable path is not a file: "{0}"', executable);
     }
   } catch {
-    return `Executable not found: "${executable}"`;
+    return vscode.l10n.t('Executable not found: "{0}"', executable);
   }
   return null;
 }
@@ -197,7 +197,9 @@ export class AutoItProcessRunner implements vscode.Disposable {
   public runTool(options: RunToolOptions): ManagedProcess | undefined {
     const execError = validateExecutable(options.executable);
     if (execError) {
-      void vscode.window.showErrorMessage(`AutoIt (${options.label}): ${execError}`);
+      void vscode.window.showErrorMessage(
+        vscode.l10n.t('AutoIt ({0}): {1}', options.label, execError),
+      );
       return undefined;
     }
 
@@ -283,10 +285,15 @@ export class AutoItProcessRunner implements vscode.Disposable {
   /**
    * Launches a standalone GUI tool (AutoIt3Help, Au3Info, Koda) detached from the extension host.
    */
-  public launchDetached(executable: string, args: string[] = [], cwd?: string, label = 'Tool'): boolean {
+  public launchDetached(
+    executable: string,
+    args: string[] = [],
+    cwd?: string,
+    label = vscode.l10n.t('Tool'),
+  ): boolean {
     const execError = validateExecutable(executable);
     if (execError) {
-      void vscode.window.showErrorMessage(`AutoIt (${label}): ${execError}`);
+      void vscode.window.showErrorMessage(vscode.l10n.t('AutoIt ({0}): {1}', label, execError));
       return false;
     }
 
@@ -299,14 +306,18 @@ export class AutoItProcessRunner implements vscode.Disposable {
       });
 
       child.on('error', err => {
-        void vscode.window.showErrorMessage(`AutoIt (${label}): Failed to launch: ${err.message}`);
+        void vscode.window.showErrorMessage(
+          vscode.l10n.t('AutoIt ({0}): Failed to launch: {1}', label, err.message),
+        );
       });
 
       child.unref();
       return true;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      void vscode.window.showErrorMessage(`AutoIt (${label}): Failed to launch: ${message}`);
+      void vscode.window.showErrorMessage(
+        vscode.l10n.t('AutoIt ({0}): Failed to launch: {1}', label, message),
+      );
       return false;
     }
   }

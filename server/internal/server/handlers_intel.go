@@ -243,8 +243,55 @@ func (s *Server) completeVariables(doc *parser.Document, uri protocol.DocumentUR
 		}
 	}
 
-	// 4. Built-in AutoIt3 / UDF / WinAPI constants (`$...`), with optional auto-include edit.
+	// 4. Local AutoIt3 stdlib constants (`Include\*.au3`), merged with rich builtin docs.
 	editCache := make(map[string][]protocol.TextEdit)
+	for _, sym := range s.ws.AllStdlibConstants() {
+		if sym.LowerName == "" || len(sym.Name) <= 1 {
+			continue
+		}
+		if _, dup := seen[sym.LowerName]; dup {
+			continue
+		}
+		seen[sym.LowerName] = struct{}{}
+
+		header := sym.Header
+		detail := formatStdlibConstantDetail(sym)
+		docText := formatStdlibConstantMarkdown(sym)
+		if be, ok := s.builtins.LookupCompletion(sym.Name); ok {
+			if header == "" {
+				header = be.RequiredInclude
+			}
+			if sym.DocComment == "" && be.Documentation != "" {
+				docText = be.Documentation
+			}
+		}
+
+		var addEdits []protocol.TextEdit
+		if autoInclude && header != "" && !docOrDownwardHasInclude(doc, downward, header) {
+			addEdits = cachedIncludeEdit(doc, header, editCache)
+		}
+
+		kind := protocol.CompletionKindConstant
+		if sym.IsEnum {
+			kind = protocol.CompletionKindEnumMember
+		}
+		item := protocol.CompletionItem{
+			Label:               sym.Name,
+			Kind:                kind,
+			Detail:              detail,
+			SortText:            "4_" + sym.LowerName,
+			AdditionalTextEdits: addEdits,
+		}
+		if docText != "" {
+			item.Documentation = protocol.MarkupContent{
+				Kind:  protocol.MarkupKindMarkdown,
+				Value: docText,
+			}
+		}
+		items = append(items, item)
+	}
+
+	// 5. Built-in / curated offline official constants (`$...`), with optional auto-include edit.
 	for _, entry := range s.builtins.Completions() {
 		if !strings.HasPrefix(entry.Label, "$") {
 			continue
@@ -256,7 +303,7 @@ func (s *Server) completeVariables(doc *parser.Document, uri protocol.DocumentUR
 		seen[lower] = struct{}{}
 
 		var addEdits []protocol.TextEdit
-		if autoInclude && entry.RequiredInclude != "" && !docHasInclude(doc, entry.RequiredInclude) {
+		if autoInclude && entry.RequiredInclude != "" && !docOrDownwardHasInclude(doc, downward, entry.RequiredInclude) {
 			addEdits = cachedIncludeEdit(doc, entry.RequiredInclude, editCache)
 		}
 		items = append(items, builtinToCompletionItem(entry, "4_", addEdits))
@@ -336,8 +383,58 @@ func (s *Server) completeGeneral(doc *parser.Document, uri protocol.DocumentURI,
 		addFunc(*sym.Func, sym.URI, "3_")
 	}
 
-	// 5. Built-in functions, UDFs, WinAPIEx functions, and AutoIt3 keywords.
+	// 5. Local AutoIt3 stdlib UDF / WinAPIEx functions (`Include\*.au3`).
 	editCache := make(map[string][]protocol.TextEdit)
+	for _, sym := range s.ws.AllStdlibFunctions() {
+		if sym.LowerName == "" {
+			continue
+		}
+		if _, dup := seen[sym.LowerName]; dup {
+			continue
+		}
+		seen[sym.LowerName] = struct{}{}
+
+		header := sym.Header
+		detail := sym.Signature
+		if header != "" {
+			if detail != "" {
+				detail += " — " + header
+			} else {
+				detail = "(Requires: #include <" + header + ">)"
+			}
+		}
+		docText := formatStdlibFuncMarkdown(sym)
+		if be, ok := s.builtins.LookupCompletion(sym.Name); ok {
+			if header == "" {
+				header = be.RequiredInclude
+			}
+			if sym.DocComment == "" && be.Documentation != "" {
+				docText = be.Documentation
+			}
+		}
+
+		var addEdits []protocol.TextEdit
+		if autoInclude && header != "" && !docOrDownwardHasInclude(doc, downward, header) {
+			addEdits = cachedIncludeEdit(doc, header, editCache)
+		}
+
+		item := protocol.CompletionItem{
+			Label:               sym.Name,
+			Kind:                protocol.CompletionKindFunction,
+			Detail:              detail,
+			SortText:            "4_" + sym.LowerName,
+			AdditionalTextEdits: addEdits,
+		}
+		if docText != "" {
+			item.Documentation = protocol.MarkupContent{
+				Kind:  protocol.MarkupKindMarkdown,
+				Value: docText,
+			}
+		}
+		items = append(items, item)
+	}
+
+	// 6. Built-in functions, UDFs, WinAPIEx functions, and AutoIt3 keywords.
 	for _, entry := range s.builtins.Completions() {
 		if entry.Label == "" {
 			continue
@@ -353,7 +450,7 @@ func (s *Server) completeGeneral(doc *parser.Document, uri protocol.DocumentURI,
 		seen[lower] = struct{}{}
 
 		var addEdits []protocol.TextEdit
-		if autoInclude && entry.RequiredInclude != "" && !docHasInclude(doc, entry.RequiredInclude) {
+		if autoInclude && entry.RequiredInclude != "" && !docOrDownwardHasInclude(doc, downward, entry.RequiredInclude) {
 			addEdits = cachedIncludeEdit(doc, entry.RequiredInclude, editCache)
 		}
 		items = append(items, builtinToCompletionItem(entry, "4_", addEdits))
@@ -430,13 +527,57 @@ func docHasInclude(doc *parser.Document, header string) bool {
 	return false
 }
 
-// buildIncludeInsertEdit creates a TextEdit inserting `#include <header>\n` cleanly right
-// after the last existing `#include` / `#include-once` line, or at line 0 if none exist.
+// docOrDownwardHasInclude checks case-insensitively whether header is already included
+// directly in doc OR transitively via any document in doc's downward include closure
+// (or matches doc/downward's own filename).
+func docOrDownwardHasInclude(doc *parser.Document, downward []*parser.Document, header string) bool {
+	if strings.TrimSpace(header) == "" {
+		return false
+	}
+	if docHasInclude(doc, header) {
+		return true
+	}
+	if doc != nil && uriMatchesHeader(doc.URI, header) {
+		return true
+	}
+	for _, d := range downward {
+		if d == nil {
+			continue
+		}
+		if uriMatchesHeader(d.URI, header) || docHasInclude(d, header) {
+			return true
+		}
+	}
+	return false
+}
+
+func uriMatchesHeader(uri protocol.DocumentURI, header string) bool {
+	target := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(header), `\`, "/"))
+	if target == "" || uri == "" {
+		return false
+	}
+	p := workspace.URIToPath(uri)
+	if p == "" {
+		p = uri
+	}
+	norm := strings.ToLower(strings.ReplaceAll(p, `\`, "/"))
+	if strings.Contains(target, "/") {
+		return norm == target || strings.HasSuffix(norm, "/"+target)
+	}
+	return path.Base(norm) == target
+}
+
+// buildIncludeInsertEdit creates a TextEdit inserting `#include <header>\n` right after
+// the last existing `#include` / `#include-once` line when present; otherwise after any
+// leading file-header comments (`;` / `#cs..#ce`), `#AutoIt3Wrapper_*` / `#Region` wrapper
+// blocks, `#RequireAdmin`, `#NoTrayIcon`, and `#pragma` directives at the top of the file.
 func buildIncludeInsertEdit(doc *parser.Document, header string) protocol.TextEdit {
 	insertLine := 0
+	hasExistingInclude := false
 
 	if doc != nil {
 		for _, inc := range doc.Includes {
+			hasExistingInclude = true
 			if next := inc.Range.End.Line + 1; next > insertLine {
 				insertLine = next
 			}
@@ -444,11 +585,15 @@ func buildIncludeInsertEdit(doc *parser.Document, header string) protocol.TextEd
 		if doc.HasIncludeOnce {
 			for _, tok := range doc.Tokens {
 				if tok.Kind == lexer.TokenDirective && tok.Lower == "#include-once" {
+					hasExistingInclude = true
 					if next := tok.Range.End.Line + 1; next > insertLine {
 						insertLine = next
 					}
 				}
 			}
+		}
+		if !hasExistingInclude {
+			insertLine = findPreambleEndLine(doc)
 		}
 	}
 
@@ -467,6 +612,216 @@ func buildIncludeInsertEdit(doc *parser.Document, header string) protocol.TextEd
 		Range:   protocol.Range{Start: pos, End: pos},
 		NewText: "#include <" + header + ">\n",
 	}
+}
+
+func findPreambleEndLine(doc *parser.Document) int {
+	if doc == nil || doc.Lines == nil || doc.Lines.LineCount() == 0 {
+		return 0
+	}
+
+	lineCount := doc.Lines.LineCount()
+
+	// Map starting lines of `#cs..#ce` / `#comments-start..#comments-end` blocks to their end lines.
+	commentBlockEnd := make(map[int]int)
+	for _, c := range doc.Comments {
+		if strings.HasPrefix(c.Text, "#") {
+			if prev, ok := commentBlockEnd[c.Range.Start.Line]; !ok || c.Range.End.Line > prev {
+				commentBlockEnd[c.Range.Start.Line] = c.Range.End.Line
+			}
+		}
+	}
+
+	// Map starting lines of `#Region ... #EndRegion` blocks to their RegionBlock.
+	regionByStart := make(map[int]parser.RegionBlock, len(doc.Regions))
+	for _, reg := range doc.Regions {
+		if prev, ok := regionByStart[reg.StartLine]; !ok || reg.EndLine > prev.EndLine {
+			regionByStart[reg.StartLine] = reg
+		}
+	}
+
+	// Map directive line -> logical end line (handles `_` line continuations).
+	directiveLineEnd := make(map[int]int)
+	for i := 0; i < len(doc.Tokens); i++ {
+		tok := doc.Tokens[i]
+		if tok.Kind != lexer.TokenDirective {
+			continue
+		}
+		startLine := tok.Range.Start.Line
+		endLine := tok.Range.End.Line
+		for j := i + 1; j < len(doc.Tokens); j++ {
+			if doc.Tokens[j].Kind == lexer.TokenNewline || doc.Tokens[j].Kind == lexer.TokenEOF {
+				break
+			}
+			if doc.Tokens[j].Range.End.Line > endLine {
+				endLine = doc.Tokens[j].Range.End.Line
+			}
+		}
+		if prev, ok := directiveLineEnd[startLine]; !ok || endLine > prev {
+			directiveLineEnd[startLine] = endLine
+		}
+	}
+
+	lastPreambleEnd := 0
+	for line := 0; line < lineCount; {
+		trimmed := strings.TrimSpace(doc.Lines.LineText(line))
+		if trimmed == "" {
+			line++
+			continue
+		}
+		if endLine, ok := commentBlockEnd[line]; ok {
+			line = endLine + 1
+			lastPreambleEnd = line
+			continue
+		}
+		if strings.HasPrefix(trimmed, ";") {
+			line++
+			lastPreambleEnd = line
+			continue
+		}
+		if reg, ok := regionByStart[line]; ok && isPreambleRegionBlock(doc, reg, commentBlockEnd) {
+			line = reg.EndLine + 1
+			lastPreambleEnd = line
+			continue
+		}
+		if isPreambleDirectiveLine(trimmed) {
+			endLine := line
+			if mapped, ok := directiveLineEnd[line]; ok && mapped > endLine {
+				endLine = mapped
+			}
+			line = endLine + 1
+			lastPreambleEnd = line
+			continue
+		}
+		break
+	}
+
+	return lastPreambleEnd
+}
+
+func isPreambleRegionBlock(doc *parser.Document, reg parser.RegionBlock, commentBlockEnd map[int]int) bool {
+	if doc == nil || doc.Lines == nil || reg.EndLine <= reg.StartLine {
+		return false
+	}
+	for line := reg.StartLine + 1; line < reg.EndLine; {
+		trimmed := strings.TrimSpace(doc.Lines.LineText(line))
+		if trimmed == "" || strings.HasPrefix(trimmed, ";") {
+			line++
+			continue
+		}
+		if endLine, ok := commentBlockEnd[line]; ok {
+			line = endLine + 1
+			continue
+		}
+		dir := leadingDirectiveLower(trimmed)
+		if dir == "#region" || dir == "#endregion" || isPreambleDirectiveLower(dir) {
+			line++
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func isPreambleDirectiveLine(trimmed string) bool {
+	return isPreambleDirectiveLower(leadingDirectiveLower(trimmed))
+}
+
+func leadingDirectiveLower(trimmed string) string {
+	if !strings.HasPrefix(trimmed, "#") {
+		return ""
+	}
+	end := 1
+	for end < len(trimmed) {
+		c := trimmed[end]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+			end++
+			continue
+		}
+		break
+	}
+	if end <= 1 {
+		return ""
+	}
+	return strings.ToLower(trimmed[:end])
+}
+
+func isPreambleDirectiveLower(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	if strings.HasPrefix(dir, "#autoit3wrapper_") ||
+		strings.HasPrefix(dir, "#au3stripper_") ||
+		strings.HasPrefix(dir, "#tidy_") ||
+		strings.HasPrefix(dir, "#obfuscator_") {
+		return true
+	}
+	switch dir {
+	case "#requireadmin", "#notrayicon", "#pragma":
+		return true
+	default:
+		return false
+	}
+}
+
+func formatStdlibConstantDetail(sym workspace.StdlibSymbol) string {
+	if sym.Detail != "" && sym.Header != "" {
+		return sym.Detail + " (" + sym.Header + ")"
+	}
+	if sym.Detail != "" {
+		return sym.Detail
+	}
+	if sym.Header != "" {
+		return "(" + sym.Header + ")"
+	}
+	return "Global Const"
+}
+
+func formatStdlibConstantMarkdown(sym workspace.StdlibSymbol) string {
+	var b strings.Builder
+	if sym.Signature != "" {
+		b.WriteString("```autoit\n")
+		b.WriteString(sym.Signature)
+		b.WriteString("\n```")
+	}
+	if sym.DocComment != "" {
+		if b.Len() > 0 {
+			b.WriteString("\n\n")
+		}
+		b.WriteString(sym.DocComment)
+	}
+	if sym.Header != "" {
+		if b.Len() > 0 {
+			b.WriteString("\n\n")
+		}
+		b.WriteString("```autoit\n#include <")
+		b.WriteString(sym.Header)
+		b.WriteString(">\n```")
+	}
+	return b.String()
+}
+
+func formatStdlibFuncMarkdown(sym workspace.StdlibSymbol) string {
+	var b strings.Builder
+	if sym.Signature != "" {
+		b.WriteString("```autoit\n")
+		b.WriteString(sym.Signature)
+		b.WriteString("\n```")
+	}
+	if sym.DocComment != "" {
+		if b.Len() > 0 {
+			b.WriteString("\n\n")
+		}
+		b.WriteString(sym.DocComment)
+	}
+	if sym.Header != "" {
+		if b.Len() > 0 {
+			b.WriteString("\n\n")
+		}
+		b.WriteString("```autoit\n#include <")
+		b.WriteString(sym.Header)
+		b.WriteString(">\n```")
+	}
+	return b.String()
 }
 
 // handleHover implements `textDocument/hover`.
@@ -548,6 +903,15 @@ func (s *Server) handleHover(ctx context.Context, params protocol.HoverParams) (
 				Range: &tokRange,
 			}, nil
 		}
+		if sym, found := s.ws.StdlibConstant(tok.Lower); found {
+			return &protocol.Hover{
+				Contents: protocol.MarkupContent{
+					Kind:  protocol.MarkupKindMarkdown,
+					Value: formatStdlibConstantMarkdown(sym),
+				},
+				Range: &tokRange,
+			}, nil
+		}
 		return nil, nil
 
 	case lexer.TokenIdent:
@@ -582,6 +946,15 @@ func (s *Server) handleHover(ctx context.Context, params protocol.HoverParams) (
 				Contents: protocol.MarkupContent{
 					Kind:  protocol.MarkupKindMarkdown,
 					Value: entry.Markdown(),
+				},
+				Range: &tokRange,
+			}, nil
+		}
+		if sym, found := s.ws.StdlibFunction(tok.Lower); found {
+			return &protocol.Hover{
+				Contents: protocol.MarkupContent{
+					Kind:  protocol.MarkupKindMarkdown,
+					Value: formatStdlibFuncMarkdown(sym),
 				},
 				Range: &tokRange,
 			}, nil
@@ -874,7 +1247,52 @@ func (s *Server) handleSignatureHelp(ctx context.Context, params protocol.Signat
 		return buildBuiltinSignatureHelp(entry, activeParam), nil
 	}
 
+	// 3. Local AutoIt3 standard library UDF functions.
+	if sym, found := s.ws.StdlibFunction(lowerCallee); found {
+		return buildStdlibSignatureHelp(sym, activeParam), nil
+	}
+
 	return nil, nil
+}
+
+func buildStdlibSignatureHelp(sym workspace.StdlibSymbol, activeParam int) *protocol.SignatureHelp {
+	paramInfos := make([]protocol.ParameterInformation, 0, len(sym.Params))
+	paramLabels := make([]string, 0, len(sym.Params))
+	for _, p := range sym.Params {
+		lbl := formatParam(p)
+		paramLabels = append(paramLabels, lbl)
+		paramInfos = append(paramInfos, protocol.ParameterInformation{
+			Label: lbl,
+		})
+	}
+	clamped := clampActiveParam(activeParam, len(paramInfos))
+	sigLabel := sym.Name + "(" + strings.Join(paramLabels, ", ") + ")"
+
+	var docParts []string
+	if sym.DocComment != "" {
+		docParts = append(docParts, sym.DocComment)
+	}
+	if sym.Header != "" {
+		docParts = append(docParts, fmt.Sprintf("```autoit\n#include <%s>\n```", sym.Header))
+	}
+
+	sig := protocol.SignatureInformation{
+		Label:           sigLabel,
+		Parameters:      paramInfos,
+		ActiveParameter: &clamped,
+	}
+	if len(docParts) > 0 {
+		sig.Documentation = protocol.MarkupContent{
+			Kind:  protocol.MarkupKindMarkdown,
+			Value: strings.Join(docParts, "\n\n"),
+		}
+	}
+
+	return &protocol.SignatureHelp{
+		Signatures:      []protocol.SignatureInformation{sig},
+		ActiveSignature: 0,
+		ActiveParameter: clamped,
+	}
 }
 
 func buildUserSignatureHelp(fn parser.FuncDecl, srcDoc *parser.Document, activeParam int) *protocol.SignatureHelp {

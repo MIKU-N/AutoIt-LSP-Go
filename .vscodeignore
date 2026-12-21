@@ -1,6 +1,9 @@
-# Exclude source trees, build scripts, CI, and dev tooling from VSIX package
+# Exclude source trees, docs, build scripts, CI, and dev tooling from VSIX package
 server/**
 client/**
+docs/**
+README.zh-CN.md
+CHANGELOG.zh-CN.md
 scripts/**
 test/**
 node_modules/**
@@ -8,6 +11,10 @@ node_modules/**
 .vscode/**
 .vscode-test/**
 .git/**
+vsix-artifact/**
+release-artifacts/**
+server-packages/**
+release-body.md
 *.vsix
 tsconfig.json
 esbuild.config.mjs

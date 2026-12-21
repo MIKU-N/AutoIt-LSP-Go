@@ -100,6 +100,9 @@ type Registry struct {
 	funcByLower map[string]*SignatureEntry
 	hovByLower  map[string]*HoverEntry
 	compByLower map[string]*CompletionEntry
+
+	stubOnce sync.Once
+	stub     *VirtualStub
 }
 
 var (
@@ -124,6 +127,8 @@ func loadFromGzip(gz []byte) (*Registry, error) {
 	if err := json.NewDecoder(gr).Decode(&ds); err != nil {
 		return nil, fmt.Errorf("builtins: decode dataset: %w", err)
 	}
+
+	mergeExtraConstants(&ds)
 
 	reg := &Registry{
 		signatures:  ds.Signatures,
@@ -247,4 +252,17 @@ func (r *Registry) CompletionCount() int {
 		return 0
 	}
 	return len(r.completions)
+}
+
+// VirtualStub returns the lazily generated, immutable read-only AutoIt3 declaration
+// stub (`autoit-builtin:///builtins.au3`) with exact UTF-16 selection ranges for
+// native functions, macros, constants, and offline UDF fallbacks.
+func (r *Registry) VirtualStub() *VirtualStub {
+	if r == nil {
+		return nil
+	}
+	r.stubOnce.Do(func() {
+		r.stub = buildVirtualStub(r)
+	})
+	return r.stub
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MIKU-N/AutoIt-LSP-Go/server/internal/au3check"
+	"github.com/MIKU-N/AutoIt-LSP-Go/server/internal/builtins"
 	"github.com/MIKU-N/AutoIt-LSP-Go/server/internal/parser"
 	"github.com/MIKU-N/AutoIt-LSP-Go/server/internal/protocol"
 	"github.com/MIKU-N/AutoIt-LSP-Go/server/internal/workspace"
@@ -19,6 +20,9 @@ const syntaxDiagnosticSource = "autoit-lsp"
 
 // scheduleDiagnostics debounces diagnostic execution for uri (used for on-type edits).
 func (s *Server) scheduleDiagnostics(uri protocol.DocumentURI, useTempFile bool) {
+	if builtins.IsVirtualStubURI(uri) {
+		return
+	}
 	cfg := s.getSettings()
 	if !cfg.EnableDiagnostics {
 		return
@@ -71,6 +75,9 @@ func (s *Server) scheduleDiagnostics(uri protocol.DocumentURI, useTempFile bool)
 // triggerDiagnostics runs diagnostics immediately in a background goroutine (used on open, save,
 // reverse-include updates, and configuration reloads).
 func (s *Server) triggerDiagnostics(uri protocol.DocumentURI, useTempFile bool) {
+	if builtins.IsVirtualStubURI(uri) {
+		return
+	}
 	cfg := s.getSettings()
 	if !cfg.EnableDiagnostics {
 		return
@@ -106,7 +113,7 @@ func (s *Server) triggerDiagnostics(uri protocol.DocumentURI, useTempFile bool) 
 // unavailable), updates OwnerTracker atomically if this run is still current, and publishes
 // all affected files' diagnostics.
 func (s *Server) runDiagnostics(ctx context.Context, uri protocol.DocumentURI, useTempFile bool, gen uint64) {
-	if ctx == nil || ctx.Err() != nil {
+	if ctx == nil || ctx.Err() != nil || builtins.IsVirtualStubURI(uri) {
 		return
 	}
 

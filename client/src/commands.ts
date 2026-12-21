@@ -1,29 +1,20 @@
-import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { isAnyAbsolutePath } from './config';
+import { isAnyAbsolutePath, isExistingFile } from './config';
 import type { ResolvedAutoItConfig } from './config';
 import type { AutoItProcessRunner } from './processRunner';
 
 const STATUS_TIMEOUT_MS = 2000;
 const PARAMETER_PAD_LENGTH = 21;
 
-function isExistingFile(filePath: string): boolean {
-  if (!filePath) {
-    return false;
-  }
-  try {
-    return fs.statSync(filePath).isFile();
-  } catch {
-    return false;
-  }
-}
-
 function requireWindows(actionName: string): boolean {
   if (process.platform !== 'win32') {
     void vscode.window.showWarningMessage(
-      `AutoIt: "${actionName}" requires Windows and a local AutoIt3 installation.`,
+      vscode.l10n.t(
+        'AutoIt: "{0}" requires Windows and a local AutoIt3 installation.',
+        actionName,
+      ),
     );
     return false;
   }
@@ -71,21 +62,29 @@ async function prepareSavedScript(
 ): Promise<{ document: vscode.TextDocument; filePath: string } | undefined> {
   const editor = vscode.window.activeTextEditor;
   if (!editor) {
-    void vscode.window.showErrorMessage(`AutoIt (${actionName}): No active editor found.`);
+    void vscode.window.showErrorMessage(
+      vscode.l10n.t('AutoIt ({0}): No active editor found.', actionName),
+    );
     return undefined;
   }
 
   const { document } = editor;
   if (document.isUntitled) {
     void vscode.window.showErrorMessage(
-      `AutoIt (${actionName}): Please save "${document.fileName}" before running this command.`,
+      vscode.l10n.t(
+        'AutoIt ({0}): Please save "{1}" before running this command.',
+        actionName,
+        document.fileName,
+      ),
     );
     return undefined;
   }
 
   const filePath = document.uri.fsPath;
-  if (!filePath || filePath.includes('\0')) {
-    void vscode.window.showErrorMessage(`AutoIt (${actionName}): Invalid file path.`);
+  if (document.uri.scheme !== 'file' || !filePath || filePath.includes('\0')) {
+    void vscode.window.showErrorMessage(
+      vscode.l10n.t('AutoIt ({0}): Invalid file path.', actionName),
+    );
     return undefined;
   }
 
@@ -93,12 +92,16 @@ async function prepareSavedScript(
   if (!saved && document.isDirty) {
     if (requireCleanSave) {
       void vscode.window.showErrorMessage(
-        `AutoIt (${actionName}): Failed to save "${filePath}". Aborting.`,
+        vscode.l10n.t('AutoIt ({0}): Failed to save "{1}". Aborting.', actionName, filePath),
       );
       return undefined;
     }
     void vscode.window.showWarningMessage(
-      `AutoIt (${actionName}): File failed to save; using last saved contents of "${path.basename(filePath)}".`,
+      vscode.l10n.t(
+        'AutoIt ({0}): File failed to save; using last saved contents of "{1}".',
+        actionName,
+        path.basename(filePath),
+      ),
     );
   }
 
@@ -403,17 +406,21 @@ export function registerAutoItCommands(
   // 1. Run Script (F5)
   disposables.push(
     vscode.commands.registerCommand('autoit.runScript', async () => {
-      if (!requireWindows('Run Script')) {
+      const actionName = vscode.l10n.t('Run Script');
+      if (!requireWindows(actionName)) {
         return;
       }
-      const prepared = await prepareSavedScript('Run Script', false);
+      const prepared = await prepareSavedScript(actionName, false);
       if (!prepared) {
         return;
       }
       const config = getConfig();
       const userParams = parseConsoleParams(config.consoleParams);
 
-      vscode.window.setStatusBarMessage('AutoIt: Running script...', STATUS_TIMEOUT_MS);
+      vscode.window.setStatusBarMessage(
+        vscode.l10n.t('AutoIt: Running script...'),
+        STATUS_TIMEOUT_MS,
+      );
 
       if (isExistingFile(config.wrapperPath)) {
         const args = [config.wrapperPath, '/run', '/prod', '/ErrorStdOut', '/in', prepared.filePath];
@@ -424,7 +431,7 @@ export function registerAutoItCommands(
           executable: config.aiPath,
           args,
           scriptPath: prepared.filePath,
-          label: 'Run Script',
+          label: actionName,
         });
       } else {
         // Fallback for vanilla AutoIt3 installations without SciTE4AutoIt3 AutoIt3Wrapper.
@@ -433,7 +440,7 @@ export function registerAutoItCommands(
           executable: config.aiPath,
           args,
           scriptPath: prepared.filePath,
-          label: 'Run Script',
+          label: actionName,
         });
       }
     }),
@@ -442,27 +449,35 @@ export function registerAutoItCommands(
   // 2. Compile (Ctrl+F7)
   disposables.push(
     vscode.commands.registerCommand('autoit.compile', async () => {
-      if (!requireWindows('Compile')) {
+      const actionName = vscode.l10n.t('Compile');
+      if (!requireWindows(actionName)) {
         return;
       }
-      const prepared = await prepareSavedScript('Compile', false);
+      const prepared = await prepareSavedScript(actionName, false);
       if (!prepared) {
         return;
       }
       const config = getConfig();
       if (!isExistingFile(config.wrapperPath)) {
         void vscode.window.showErrorMessage(
-          `AutoIt (Compile): AutoIt3Wrapper.au3 not found at "${config.wrapperPath}". Configure "autoit.wrapperPath" or install SciTE4AutoIt3.`,
+          vscode.l10n.t(
+            'AutoIt ({0}): AutoIt3Wrapper.au3 not found at "{1}". Configure "autoit.wrapperPath" or install SciTE4AutoIt3.',
+            actionName,
+            config.wrapperPath,
+          ),
         );
         return;
       }
 
-      vscode.window.setStatusBarMessage('AutoIt: Compiling script...', STATUS_TIMEOUT_MS);
+      vscode.window.setStatusBarMessage(
+        vscode.l10n.t('AutoIt: Compiling script...'),
+        STATUS_TIMEOUT_MS,
+      );
       processRunner.runTool({
         executable: config.aiPath,
         args: [config.wrapperPath, '/ShowGui', '/prod', '/in', prepared.filePath],
         scriptPath: prepared.filePath,
-        label: 'Compile',
+        label: actionName,
       });
     }),
   );
@@ -470,27 +485,35 @@ export function registerAutoItCommands(
   // 3. Build (F7)
   disposables.push(
     vscode.commands.registerCommand('autoit.build', async () => {
-      if (!requireWindows('Build')) {
+      const actionName = vscode.l10n.t('Build');
+      if (!requireWindows(actionName)) {
         return;
       }
-      const prepared = await prepareSavedScript('Build', false);
+      const prepared = await prepareSavedScript(actionName, false);
       if (!prepared) {
         return;
       }
       const config = getConfig();
       if (!isExistingFile(config.wrapperPath)) {
         void vscode.window.showErrorMessage(
-          `AutoIt (Build): AutoIt3Wrapper.au3 not found at "${config.wrapperPath}". Configure "autoit.wrapperPath" or install SciTE4AutoIt3.`,
+          vscode.l10n.t(
+            'AutoIt ({0}): AutoIt3Wrapper.au3 not found at "{1}". Configure "autoit.wrapperPath" or install SciTE4AutoIt3.',
+            actionName,
+            config.wrapperPath,
+          ),
         );
         return;
       }
 
-      vscode.window.setStatusBarMessage('AutoIt: Building script...', STATUS_TIMEOUT_MS);
+      vscode.window.setStatusBarMessage(
+        vscode.l10n.t('AutoIt: Building script...'),
+        STATUS_TIMEOUT_MS,
+      );
       processRunner.runTool({
         executable: config.aiPath,
         args: [config.wrapperPath, '/NoStatus', '/prod', '/in', prepared.filePath],
         scriptPath: prepared.filePath,
-        label: 'Build',
+        label: actionName,
       });
     }),
   );
@@ -498,22 +521,26 @@ export function registerAutoItCommands(
   // 4. Check Syntax (Ctrl+F5)
   disposables.push(
     vscode.commands.registerCommand('autoit.check', async () => {
-      if (!requireWindows('Check Syntax')) {
+      const actionName = vscode.l10n.t('Check Syntax');
+      if (!requireWindows(actionName)) {
         return;
       }
-      const prepared = await prepareSavedScript('Check Syntax', true);
+      const prepared = await prepareSavedScript(actionName, true);
       if (!prepared) {
         return;
       }
       const config = getConfig();
-      vscode.window.setStatusBarMessage('AutoIt: Checking syntax...', STATUS_TIMEOUT_MS);
+      vscode.window.setStatusBarMessage(
+        vscode.l10n.t('AutoIt: Checking syntax...'),
+        STATUS_TIMEOUT_MS,
+      );
 
       if (isExistingFile(config.wrapperPath)) {
         processRunner.runTool({
           executable: config.aiPath,
           args: [config.wrapperPath, '/AU3check', '/prod', '/in', prepared.filePath],
           scriptPath: prepared.filePath,
-          label: 'Check Syntax',
+          label: actionName,
         });
       } else if (isExistingFile(config.checkPath)) {
         const args: string[] = [];
@@ -525,11 +552,16 @@ export function registerAutoItCommands(
           executable: config.checkPath,
           args,
           scriptPath: prepared.filePath,
-          label: 'AU3Check',
+          label: actionName,
         });
       } else {
         void vscode.window.showErrorMessage(
-          `AutoIt (Check Syntax): Neither AutoIt3Wrapper ("${config.wrapperPath}") nor AU3Check ("${config.checkPath}") was found.`,
+          vscode.l10n.t(
+            'AutoIt ({0}): Neither AutoIt3Wrapper ("{1}") nor AU3Check ("{2}") was found.',
+            actionName,
+            config.wrapperPath,
+            config.checkPath,
+          ),
         );
       }
     }),
@@ -538,27 +570,32 @@ export function registerAutoItCommands(
   // 5. Tidy (Ctrl+T)
   disposables.push(
     vscode.commands.registerCommand('autoit.tidy', async () => {
-      if (!requireWindows('Tidy')) {
+      const actionName = vscode.l10n.t('Tidy');
+      if (!requireWindows(actionName)) {
         return;
       }
-      const prepared = await prepareSavedScript('Tidy', true);
+      const prepared = await prepareSavedScript(actionName, true);
       if (!prepared) {
         return;
       }
       const config = getConfig();
       if (!isExistingFile(config.wrapperPath)) {
         void vscode.window.showErrorMessage(
-          `AutoIt (Tidy): AutoIt3Wrapper.au3 not found at "${config.wrapperPath}". Configure "autoit.wrapperPath" or install SciTE4AutoIt3.`,
+          vscode.l10n.t(
+            'AutoIt ({0}): AutoIt3Wrapper.au3 not found at "{1}". Configure "autoit.wrapperPath" or install SciTE4AutoIt3.',
+            actionName,
+            config.wrapperPath,
+          ),
         );
         return;
       }
 
-      vscode.window.setStatusBarMessage('AutoIt: Running Tidy...', STATUS_TIMEOUT_MS);
+      vscode.window.setStatusBarMessage(vscode.l10n.t('AutoIt: Running Tidy...'), STATUS_TIMEOUT_MS);
       processRunner.runTool({
         executable: config.aiPath,
         args: [config.wrapperPath, '/Tidy', '/in', prepared.filePath],
         scriptPath: prepared.filePath,
-        label: 'Tidy',
+        label: actionName,
       });
     }),
   );
@@ -566,7 +603,8 @@ export function registerAutoItCommands(
   // 6. Help (F1)
   disposables.push(
     vscode.commands.registerCommand('autoit.help', () => {
-      if (!requireWindows('Help')) {
+      const actionName = vscode.l10n.t('Help');
+      if (!requireWindows(actionName)) {
         return;
       }
       const config = getConfig();
@@ -581,12 +619,12 @@ export function registerAutoItCommands(
 
       if (query) {
         vscode.window.setStatusBarMessage(
-          `AutoIt: Opening Help for "${query}"...`,
+          vscode.l10n.t('AutoIt: Opening Help for "{0}"...', query),
           STATUS_TIMEOUT_MS,
         );
-        processRunner.launchDetached(config.helpPath, [query], undefined, 'Help');
+        processRunner.launchDetached(config.helpPath, [query], undefined, actionName);
       } else {
-        processRunner.launchDetached(config.helpPath, [], undefined, 'Help');
+        processRunner.launchDetached(config.helpPath, [], undefined, actionName);
       }
     }),
   );
@@ -594,26 +632,29 @@ export function registerAutoItCommands(
   // 7. Au3Info (Ctrl+F6)
   disposables.push(
     vscode.commands.registerCommand('autoit.au3Info', () => {
-      if (!requireWindows('Au3Info')) {
+      const actionName = vscode.l10n.t('Au3Info');
+      if (!requireWindows(actionName)) {
         return;
       }
       const config = getConfig();
-      processRunner.launchDetached(config.infoPath, [], undefined, 'Au3Info');
+      processRunner.launchDetached(config.infoPath, [], undefined, actionName);
     }),
   );
 
   // 8. Koda Form Designer (Alt+M)
   disposables.push(
     vscode.commands.registerCommand('autoit.koda', () => {
-      if (!requireWindows('Koda Form Designer')) {
+      const actionName = vscode.l10n.t('Koda Form Designer');
+      if (!requireWindows(actionName)) {
         return;
       }
       const config = getConfig();
-      const activeFile = vscode.window.activeTextEditor?.document.uri.fsPath;
+      const activeDoc = vscode.window.activeTextEditor?.document;
+      const activeFile = activeDoc?.uri.scheme === 'file' ? activeDoc.uri.fsPath : undefined;
       const cwd =
         (activeFile ? path.dirname(activeFile) : undefined) ??
         vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-      processRunner.launchDetached(config.kodaPath, [], cwd, 'Koda');
+      processRunner.launchDetached(config.kodaPath, [], cwd, actionName);
     }),
   );
 
@@ -622,14 +663,16 @@ export function registerAutoItCommands(
     vscode.commands.registerCommand('autoit.openInclude', async () => {
       const editor = vscode.window.activeTextEditor;
       if (!editor) {
-        void vscode.window.showErrorMessage('AutoIt: No active editor found.');
+        void vscode.window.showErrorMessage(vscode.l10n.t('AutoIt: No active editor found.'));
         return;
       }
 
       const lineText = editor.document.lineAt(editor.selection.active.line).text;
       const match = /^\s*#include\s+(?:<([^>\r\n]+)>|"([^"\r\n]+)"|'([^'\r\n]+)')/i.exec(lineText);
       if (!match) {
-        void vscode.window.showErrorMessage('AutoIt: Cursor is not on an #include line.');
+        void vscode.window.showErrorMessage(
+          vscode.l10n.t('AutoIt: Cursor is not on an #include line.'),
+        );
         return;
       }
 
@@ -643,7 +686,9 @@ export function registerAutoItCommands(
       );
 
       if (!resolved) {
-        void vscode.window.showErrorMessage(`AutoIt: Unable to locate #include "${includeTarget}".`);
+        void vscode.window.showErrorMessage(
+          vscode.l10n.t('AutoIt: Unable to locate #include "{0}".', includeTarget),
+        );
         return;
       }
 
@@ -652,7 +697,9 @@ export function registerAutoItCommands(
         await vscode.window.showTextDocument(doc);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        void vscode.window.showErrorMessage(`AutoIt: Failed to open "${resolved}": ${message}`);
+        void vscode.window.showErrorMessage(
+          vscode.l10n.t('AutoIt: Failed to open "{0}": {1}', resolved, message),
+        );
       }
     }),
   );
@@ -662,7 +709,7 @@ export function registerAutoItCommands(
     vscode.commands.registerCommand('autoit.insertHeader', async () => {
       const editor = vscode.window.activeTextEditor;
       if (!editor) {
-        void vscode.window.showErrorMessage('AutoIt: No active editor found.');
+        void vscode.window.showErrorMessage(vscode.l10n.t('AutoIt: No active editor found.'));
         return;
       }
 
@@ -675,7 +722,7 @@ export function registerAutoItCommands(
 
       if (!funcMatch) {
         void vscode.window.showErrorMessage(
-          'AutoIt: Cursor is not on a Func definition line.',
+          vscode.l10n.t('AutoIt: Cursor is not on a Func definition line.'),
         );
         return;
       }
@@ -696,9 +743,14 @@ export function registerAutoItCommands(
       const activeFile = vscode.window.activeTextEditor?.document.uri.fsPath;
       const stopped = await processRunner.killScript(activeFile);
       if (stopped) {
-        vscode.window.setStatusBarMessage('AutoIt: Stopping script...', STATUS_TIMEOUT_MS);
+        vscode.window.setStatusBarMessage(
+          vscode.l10n.t('AutoIt: Stopping script...'),
+          STATUS_TIMEOUT_MS,
+        );
       } else {
-        void vscode.window.showInformationMessage('AutoIt: No script is currently running.');
+        void vscode.window.showInformationMessage(
+          vscode.l10n.t('AutoIt: No script is currently running.'),
+        );
       }
     }),
   );

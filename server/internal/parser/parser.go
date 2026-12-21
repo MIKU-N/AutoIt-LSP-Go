@@ -1232,7 +1232,7 @@ func splitTopLevelCommas(tokens []lexer.Token) [][]lexer.Token {
 	return parts
 }
 
-// unquoteAutoItString removes surrounding quotes and unescapes AutoIt3 doubled quotes ("" or '').
+// unquoteAutoItString removes surrounding quotes and unescapes AutoIt3 doubled double or single quotes.
 func unquoteAutoItString(raw string) string {
 	if len(raw) < 2 {
 		return ""

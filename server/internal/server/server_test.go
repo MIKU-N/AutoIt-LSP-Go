@@ -1455,4 +1455,3 @@ func TestVSCodeClientCompatibility(t *testing.T) {
 		t.Fatalf("expected partial didChangeConfiguration to apply logLevel=debug, got %q", cfg.LSP.LogLevel)
 	}
 }
-

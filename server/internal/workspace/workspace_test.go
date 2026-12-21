@@ -171,11 +171,11 @@ func TestResolveIncludeRules(t *testing.T) {
 
 	t.Run("Angle bracket library vs quoted local search order", func(t *testing.T) {
 		files := map[string]bool{
-			CanonicalPath(`C:\std\Include\Foo.au3`):  true,
-			CanonicalPath(`C:\user\Include\Foo.au3`): true,
-			CanonicalPath(`C:\proj\Foo.au3`):         true,
+			CanonicalPath(`C:\std\Include\Foo.au3`):     true,
+			CanonicalPath(`C:\user\Include\Foo.au3`):    true,
+			CanonicalPath(`C:\proj\Foo.au3`):            true,
 			CanonicalPath(`C:\std\Include\OnlyStd.au3`): true,
-			CanonicalPath(`C:\proj\OnlyLocal.au3`):   true,
+			CanonicalPath(`C:\proj\OnlyLocal.au3`):      true,
 		}
 		exists := func(p string) bool {
 			return files[CanonicalPath(p)]
@@ -524,6 +524,28 @@ func TestScanWorkspaceExclusionsMaxFilesCancelAndOverlay(t *testing.T) {
 		}
 		if got := ws.DocumentCount(); got != 7 {
 			t.Fatalf("DocumentCount = %d, want exactly 7 (MaxFiles)", got)
+		}
+	})
+
+	t.Run("MaxFiles zero disables limit", func(t *testing.T) {
+		root := t.TempDir()
+		for i := 0; i < 10; i++ {
+			p := filepath.Join(root, fmt.Sprintf("u_%02d.au3", i))
+			mustWriteFile(t, p, fmt.Sprintf("Func Unlimited%02d()\nEndFunc\n", i))
+		}
+
+		ws := NewWorkspace(Config{
+			Roots:    []string{root},
+			MaxFiles: 0,
+		})
+		if got := ws.Config().MaxFiles; got != 0 {
+			t.Fatalf("Config().MaxFiles = %d, want 0 (unlimited)", got)
+		}
+		if err := ws.ScanWorkspace(context.Background()); err != nil {
+			t.Fatalf("ScanWorkspace failed: %v", err)
+		}
+		if got := ws.DocumentCount(); got != 10 {
+			t.Fatalf("DocumentCount = %d, want 10 (unlimited)", got)
 		}
 	})
 

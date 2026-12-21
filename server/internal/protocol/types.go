@@ -268,6 +268,19 @@ type RenameOptions struct {
 	PrepareProvider bool `json:"prepareProvider,omitempty"`
 }
 
+// CodeActionKind identifies the category of a code action.
+type CodeActionKind string
+
+const (
+	CodeActionQuickFix CodeActionKind = "quickfix"
+)
+
+// CodeActionOptions configures server code action capabilities.
+type CodeActionOptions struct {
+	CodeActionKinds []CodeActionKind `json:"codeActionKinds,omitempty"`
+	ResolveProvider bool             `json:"resolveProvider,omitempty"`
+}
+
 // ServerCapabilities declares the LSP features supported by the server.
 type ServerCapabilities struct {
 	PositionEncoding        string                   `json:"positionEncoding,omitempty"`
@@ -279,6 +292,7 @@ type ServerCapabilities struct {
 	ReferencesProvider      bool                     `json:"referencesProvider,omitempty"`
 	DocumentSymbolProvider  bool                     `json:"documentSymbolProvider,omitempty"`
 	WorkspaceSymbolProvider bool                     `json:"workspaceSymbolProvider,omitempty"`
+	CodeActionProvider      *CodeActionOptions       `json:"codeActionProvider,omitempty"`
 	DocumentLinkProvider    *DocumentLinkOptions     `json:"documentLinkProvider,omitempty"`
 	FoldingRangeProvider    bool                     `json:"foldingRangeProvider,omitempty"`
 	RenameProvider          any                      `json:"renameProvider,omitempty"`
@@ -352,9 +366,9 @@ type DidChangeWorkspaceFoldersParams struct {
 type CompletionTriggerKind int
 
 const (
-	CompletionTriggerInvoked                         CompletionTriggerKind = 1
-	CompletionTriggerCharacter                       CompletionTriggerKind = 2
-	CompletionTriggerForIncompleteCompletions        CompletionTriggerKind = 3
+	CompletionTriggerInvoked                  CompletionTriggerKind = 1
+	CompletionTriggerCharacter                CompletionTriggerKind = 2
+	CompletionTriggerForIncompleteCompletions CompletionTriggerKind = 3
 )
 
 // CompletionContext contains additional information about a completion request.
@@ -717,4 +731,36 @@ type LogMessageParams struct {
 type ShowMessageParams struct {
 	Type    MessageType `json:"type"`
 	Message string      `json:"message"`
+}
+
+// CodeActionContext carries diagnostics and requested action kinds for `textDocument/codeAction`.
+type CodeActionContext struct {
+	Diagnostics []Diagnostic     `json:"diagnostics"`
+	Only        []CodeActionKind `json:"only,omitempty"`
+}
+
+// CodeActionParams is sent with `textDocument/codeAction`.
+type CodeActionParams struct {
+	TextDocument TextDocumentIdentifier `json:"textDocument"`
+	Range        Range                  `json:"range"`
+	Context      CodeActionContext      `json:"context"`
+}
+
+// CodeAction represents a change that can be performed in code (e.g. a Quick Fix).
+type CodeAction struct {
+	Title       string         `json:"title"`
+	Kind        CodeActionKind `json:"kind,omitempty"`
+	Diagnostics []Diagnostic   `json:"diagnostics,omitempty"`
+	IsPreferred bool           `json:"isPreferred,omitempty"`
+	Edit        *WorkspaceEdit `json:"edit,omitempty"`
+}
+
+// VirtualDocumentParams is sent with the custom `autoit/virtualDocument` LSP request.
+type VirtualDocumentParams struct {
+	URI DocumentURI `json:"uri"`
+}
+
+// VirtualDocumentResult is returned by the custom `autoit/virtualDocument` LSP request.
+type VirtualDocumentResult struct {
+	Content string `json:"content"`
 }

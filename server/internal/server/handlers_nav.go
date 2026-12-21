@@ -3,9 +3,11 @@ package server
 import (
 	"context"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 
+	"github.com/MIKU-N/AutoIt-LSP-Go/server/internal/builtins"
 	"github.com/MIKU-N/AutoIt-LSP-Go/server/internal/lexer"
 	"github.com/MIKU-N/AutoIt-LSP-Go/server/internal/parser"
 	"github.com/MIKU-N/AutoIt-LSP-Go/server/internal/protocol"
@@ -258,6 +260,8 @@ func (s *Server) handleDefinition(ctx context.Context, params protocol.Definitio
 			return nil, nil
 		}
 		return s.findFunctionDefinition(doc, uri, tok.Lower), nil
+	case lexer.TokenMacro:
+		return s.findMacroDefinition(tok.Lower), nil
 	default:
 		return nil, nil
 	}
@@ -355,6 +359,26 @@ func (s *Server) findVariableDefinition(doc *parser.Document, uri protocol.Docum
 		}
 	}
 
+	// 7. Local AutoIt3 standard library constant (`Include\*.au3`).
+	if sym, ok := s.ws.StdlibConstant(lowerName); ok && sym.URI != "" {
+		col.addLexerRange(sym.URI, sym.SelectionRange)
+		return col.locs
+	}
+
+	// 8. Built-in constant whose RequiredInclude resolves locally in standardIncludeDir.
+	if reqInc := s.builtinConstantInclude(lowerName); reqInc != "" {
+		if loc, ok := s.findSymbolInStdlibHeader(reqInc, lowerName, false); ok {
+			return []protocol.Location{loc}
+		}
+	}
+
+	// 9. Virtual read-only built-in declaration stub (`autoit-builtin:///builtins.au3`).
+	if stub := s.builtins.VirtualStub(); stub != nil {
+		if r, ok := stub.LookupConstantRange(lowerName); ok {
+			return []protocol.Location{{URI: stub.URI, Range: stubRangeToProto(r)}}
+		}
+	}
+
 	return nil
 }
 
@@ -417,7 +441,126 @@ func (s *Server) findFunctionDefinition(doc *parser.Document, uri protocol.Docum
 		}
 	}
 
+	// 5. Local AutoIt3 standard library UDF (`Include\*.au3`).
+	if sym, ok := s.ws.StdlibFunction(lowerName); ok && sym.URI != "" {
+		col.addLexerRange(sym.URI, sym.SelectionRange)
+		return col.locs
+	}
+
+	// 6. Built-in UDF whose RequiredInclude resolves locally in standardIncludeDir.
+	if sig, ok := s.builtins.LookupFunction(lowerName); ok && sig.RequiredInclude != "" {
+		if loc, ok := s.findSymbolInStdlibHeader(sig.RequiredInclude, lowerName, true); ok {
+			return []protocol.Location{loc}
+		}
+	}
+
+	// 7. Virtual read-only built-in declaration stub (`autoit-builtin:///builtins.au3`)
+	//    covering native C++ built-in functions and offline UDF fallbacks.
+	if stub := s.builtins.VirtualStub(); stub != nil {
+		if r, ok := stub.LookupFunctionRange(lowerName); ok {
+			return []protocol.Location{{URI: stub.URI, Range: stubRangeToProto(r)}}
+		}
+	}
+
 	return nil
+}
+
+func (s *Server) findMacroDefinition(lowerName string) []protocol.Location {
+	if lowerName == "" {
+		return nil
+	}
+	if stub := s.builtins.VirtualStub(); stub != nil {
+		if r, ok := stub.LookupMacroRange(lowerName); ok {
+			return []protocol.Location{{URI: stub.URI, Range: stubRangeToProto(r)}}
+		}
+	}
+	return nil
+}
+
+func (s *Server) builtinConstantInclude(lowerName string) string {
+	if comp, ok := s.builtins.LookupCompletion(lowerName); ok && comp.RequiredInclude != "" {
+		return comp.RequiredInclude
+	}
+	if hov, ok := s.builtins.LookupHover(lowerName); ok && hov.RequiredInclude != "" {
+		return hov.RequiredInclude
+	}
+	return ""
+}
+
+// findSymbolInStdlibHeader resolves header on disk (without mutating the user workspace
+// index) and locates lowerName's declaration range inside the header or its direct includes.
+func (s *Server) findSymbolInStdlibHeader(header, lowerName string, isFunc bool) (protocol.Location, bool) {
+	headerPath, ok := s.ws.ResolveStdlibHeader(header)
+	if !ok || headerPath == "" {
+		return protocol.Location{}, false
+	}
+
+	loadReadOnlyDoc := func(p string) *parser.Document {
+		if existing, found := s.ws.GetDocumentByPath(p); found && existing != nil {
+			return existing
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return nil
+		}
+		return parser.Parse(workspace.PathToURI(p), string(data))
+	}
+
+	searchDoc := func(d *parser.Document) (protocol.Location, bool) {
+		if d == nil {
+			return protocol.Location{}, false
+		}
+		if isFunc {
+			for _, fn := range d.Functions {
+				if fn.LowerName == lowerName {
+					return protocol.Location{URI: d.URI, Range: toProtoRange(fn.SelectionRange)}, true
+				}
+			}
+			return protocol.Location{}, false
+		}
+		for _, v := range d.Variables {
+			if v.LowerName == lowerName && isGlobalVarDecl(v) {
+				return protocol.Location{URI: d.URI, Range: toProtoRange(v.SelectionRange)}, true
+			}
+		}
+		return protocol.Location{}, false
+	}
+
+	primary := loadReadOnlyDoc(headerPath)
+	if loc, found := searchDoc(primary); found {
+		return loc, true
+	}
+
+	// Follow direct includes from wrapper/umbrella headers (1 hop) if the symbol is re-exported.
+	if primary != nil && len(primary.Includes) > 0 {
+		incDirs := s.ws.EffectiveIncludeDirs()
+		visited := map[string]struct{}{
+			workspace.CanonicalPath(headerPath): {},
+		}
+		for _, inc := range primary.Includes {
+			targetPath, resolved := workspace.ResolveInclude(headerPath, inc, incDirs, nil)
+			if !resolved || targetPath == "" {
+				continue
+			}
+			ck := workspace.CanonicalPath(targetPath)
+			if _, dup := visited[ck]; dup {
+				continue
+			}
+			visited[ck] = struct{}{}
+			if loc, found := searchDoc(loadReadOnlyDoc(targetPath)); found {
+				return loc, true
+			}
+		}
+	}
+
+	return protocol.Location{}, false
+}
+
+func stubRangeToProto(r builtins.StubRange) protocol.Range {
+	return protocol.Range{
+		Start: protocol.Position{Line: r.StartLine, Character: r.StartChar},
+		End:   protocol.Position{Line: r.EndLine, Character: r.EndChar},
+	}
 }
 
 // handleReferences implements `textDocument/references`.
@@ -1030,6 +1173,9 @@ func (s *Server) handlePrepareRename(ctx context.Context, params protocol.Prepar
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if builtins.IsVirtualStubURI(params.TextDocument.URI) {
+		return nil, nil
+	}
 
 	doc, ok := s.ws.GetDocument(params.TextDocument.URI)
 	if !ok || doc == nil {
@@ -1054,6 +1200,9 @@ func (s *Server) handleRename(ctx context.Context, params protocol.RenameParams)
 	}
 
 	uri := params.TextDocument.URI
+	if builtins.IsVirtualStubURI(uri) {
+		return nil, protocol.NewError(protocol.CodeInvalidParams, "cannot rename symbols in read-only virtual document")
+	}
 	doc, ok := s.ws.GetDocument(uri)
 	if !ok || doc == nil {
 		return nil, protocol.NewError(protocol.CodeInvalidParams, "document not found")

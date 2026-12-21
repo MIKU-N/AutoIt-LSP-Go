@@ -215,9 +215,12 @@ function safeIsDirectorySync(targetPath: string): boolean {
   }
 }
 
-function safeFileExistsSync(targetPath: string): boolean {
+export function isExistingFile(filePath: string): boolean {
+  if (!filePath) {
+    return false;
+  }
   try {
-    return fs.statSync(targetPath).isFile();
+    return fs.statSync(filePath).isFile();
   } catch {
     return false;
   }
@@ -403,11 +406,14 @@ export async function syncIncludePathsToRegistry(resolvedIncludePaths: string[])
       (error, _stdout, stderr) => {
         if (error) {
           void vscode.window.showWarningMessage(
-            `AutoIt: Failed to sync include paths to Windows registry: ${error.message}`,
+            vscode.l10n.t(
+              'AutoIt: Failed to sync include paths to Windows registry: {0}',
+              error.message,
+            ),
           );
         } else if (stderr && stderr.trim().length > 0) {
           void vscode.window.showWarningMessage(
-            `AutoIt: Registry sync warning: ${stderr.trim()}`,
+            vscode.l10n.t('AutoIt: Registry sync warning: {0}', stderr.trim()),
           );
         }
         resolve();
@@ -433,7 +439,7 @@ function resolveAiPathAndInstallDir(
     process.platform === 'win32' &&
     detectedDirs.length > 0 &&
     candidate.toLowerCase() === DEFAULT_AI_PATH.toLowerCase() &&
-    !safeFileExistsSync(candidate)
+    !isExistingFile(candidate)
   ) {
     candidate = path.win32.join(detectedDirs[0], 'AutoIt3.exe');
   }

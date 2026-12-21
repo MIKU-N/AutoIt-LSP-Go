@@ -10,12 +10,13 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/MIKU-N/AutoIt-LSP-Go/server/internal/dap"
 	"github.com/MIKU-N/AutoIt-LSP-Go/server/internal/protocol"
 	"github.com/MIKU-N/AutoIt-LSP-Go/server/internal/server"
 )
 
 // version is overridden at build time via `-ldflags="-X main.version=..."`.
-var version = "0.1.0"
+var version = "0.2.0"
 
 func main() {
 	os.Exit(run(os.Args[1:]))
@@ -31,6 +32,7 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	showVersion := fs.Bool("version", false, "Print version information and exit")
 	_ = fs.Bool("stdio", false, "Use stdio transport (default)")
+	dapMode := fs.Bool("dap", false, "Run in Debug Adapter Protocol (DAP) mode over stdio")
 	logFilePath := fs.String("log-file", "", "Optional file path for server logs (defaults to stderr)")
 
 	if err := fs.Parse(args); err != nil {
@@ -61,6 +63,23 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	if *dapMode {
+		sess := dap.NewSession(dap.SessionOptions{
+			Version: version,
+			Logger:  logger,
+		})
+		defer sess.Close()
+
+		dapConn := dap.NewConn(stdin, stdout, sess)
+		sess.AttachConn(dapConn)
+
+		if err := dapConn.Serve(ctx); err != nil {
+			logger.Printf("ERROR DAP transport error: %v", err)
+			return 1
+		}
+		return 0
+	}
 
 	srv := server.New(server.Options{
 		Version: version,

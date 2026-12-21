@@ -1,0 +1,57 @@
+# 更新日志
+
+**简体中文** | [English](./CHANGELOG.md)
+
+本文件记录 **AutoIt LSP (Go)** 的所有重要变更。
+
+## [0.2.0] - 2026-12-21
+
+### 新增
+- **Go 原生 AutoIt3 交互式调试器（`autoit-lsp.exe --dap`，Windows）**：
+  - **单二进制 DAP 1.x 调试服务端（`server/internal/dap/`、`server/cmd/autoit-lsp/main.go`）**：新增基于 stdio 的 `--dap` 运行模式，支持行断点、条件断点、命中次数断点和 `{expr}` 日志点；支持单步跳过 / 单步步入 / 单步跳出 / 暂停 / 继续；支持调用堆栈查看、**局部变量**与**全局变量**查看（多维 Array 数组与 Map 可逐层展开）、监视（Watch）/ 悬停（Hover）/ 调试控制台表达式求值（`evaluate`）以及暂停时动态修改变量值（`setVariable`）。
+  - **词法/语句级源码插桩器与嵌入式纯 AutoIt3 运行时（`instrument.go`、`sourcemap.go`、`runtime/au3dap_runtime.au3`）**：递归对 `#include` 依赖进行插桩并输出到临时 UTF-8 BOM 影子目录（遵循 `justMyCode` 并安全处理循环引用）；在字符串与注释之外自动重写 `@ScriptDir`/`@ScriptFullPath`/`@ScriptName`/`@ScriptLineNumber`；自动展开单行 `If`；在探针与 `Return`/`EndFunc` 前后完整保留 `@error`/`@extended`；兼容 `Opt("MustDeclareVars", 1)` 与 4095 字符单行长度上限；在目标作用域内调度 `Eval`/`Execute`/`Assign` 以支持局部变量求值与赋值；通过 `SourceMap` 精准映射 `/ErrorStdOut` 报错行号并自动吸附断点；内置纯 AutoIt3 调试运行时（不干扰用户脚本的 `TCPStartup`/`ObjEvent`）。
+  - **Win32 命名管道 IPC 与 `#RequireAdmin` / UAC 提权无缝交接（`ipc_windows.go`、`proc_windows.go`、`session.go`）**：采用重叠 I/O 的 Win32 Named Pipe（`\\.\pipe\autoit-dap-<token>`）通信，配置“当前用户 + `BUILTIN\Administrators`”访问控制列表（DACL）与常量时间会话令牌校验（零 TCP 端口冲突）；在 `#RequireAdmin`、`runAsAdmin: true` 以及动态 `ShellExecute("runas")` 自我提权过程中保持调试会话不断线，自动重同步断点并持续镜像 UTF-8 `ConsoleWrite`/`ConsoleWriteError` 输出；停止调试时优先通过 IPC 发送协作退出指令，必要时再回退 `taskkill`，遇到 Windows UAC `ACCESS_DENIED` 边界时给出清晰指引。
+  - **单函数调试（`entryFunction` / `entryArgs`）（`protocol.go`、`instrument.go`、`session.go`）**：新增 `entryFunction` 与 `entryArgs` 启动配置项，可直接调试任意 `Func`（不区分大小写，优先在入口脚本中查找，未找到时继续在已插桩的用户 `#include` 文件中查找）；仅在入口脚本中跳过顶层业务执行语句和控制流块，同时保留所有预处理指令、`Opt(...)`/`AutoItSetOption(...)`、顶层变量声明和全部 `Func ... EndFunc` 定义；在影子入口脚本末尾自动生成兼容 `Opt("MustDeclareVars", 1)` 的调用入口（自动重写 `entryArgs` 中的 `@ScriptDir`/`@ScriptFullPath`/`@ScriptName`），并将返回值、`@error` 与 `@extended` 打印到调试控制台；自动在目标函数第一条可执行语句处注入一次性内部断点（完整保留用户断点，且同样兼容 UAC 提权交接）。
+  - **VS Code 调试器集成、函数 CodeLens、快捷断点、智能 `F5` 与多语言支持（`client/src/debug.ts`、`package.json`、`package.nls*.json`、`l10n/bundle.l10n*.json`）**：注册 `type: "autoit"` 调试器及全部 15 项 `launch.json` 属性（`program`、`args`、`entryFunction`、`entryArgs`、`cwd`、`aiPath`、`useX64`、`includePaths`、`stopOnEntry`、`justMyCode`、`runAsAdmin`、`expectElevation`、`followElevation`、`elevationTimeoutMs`、`outputCodePage`）、默认调试模板与代码片段、`contributes.breakpoints`（启用 `.au3` 行号槽断点）；新增函数内联 CodeLens（每个 `Func` 上方显示 `调试函数` 与动态切换的 `设断点` / `取消断点`，受新设置 `autoit.debug.enableCodeLens` 控制，默认开启，使 `autoit.*` 设置总数达到 26 项）；新增快捷断点与调试命令（`autoit.debugScript`、支持光标自动识别/QuickPick 选择与参数输入框的 `autoit.debugFunction`、`autoit.toggleBreakpoint`、`autoit.addConditionalBreakpoint`，集中收纳于命令面板与独立的 `autoit_debug` 右键菜单分组，另含仅供 CodeLens 使用的 `autoit.toggleFunctionBreakpoint`）；实现基于 `autoit.hasBreakpoints` 的智能 `F5` 切换（无断点时直接高速运行脚本；有断点时自动启动调试；暂停时继续执行）。
+- **本机 AutoIt3 标准库索引（`StdlibIndex`）与扩展离线官方常量**：
+  - 新增本机 `AutoIt3\Include\*.au3` 标准库头文件的异步限并发索引器（`server/internal/workspace/stdlib.go`，与可写用户工作区符号和重命名隔离，并在 `autoit.aiPath` 变更时自动重载），提取公开的 `Global Const` / `Global Enum` 常量以及公开 UDF / WinAPIEx 函数，并按确定的规范头文件优先级排序（如 `GUIConstantsEx.au3` 优先于已弃用的 `GUIConstants.au3`，专用 `*Constants.au3` 优先于汇总文件 `Constants.au3`）。
+  - 新增精选离线官方常量表（`server/internal/builtins/extra_constants.go`，无损合并到 `builtins.Registry`），覆盖 `GUIConstantsEx.au3`、`AutoItConstants.au3`、`ColorConstants.au3`、`ButtonConstants.au3`、`WindowsConstants.au3` 中的日常高频常量（如 `$GUI_EVENT_CLOSE`、`$GUI_SHOW`、`$GUI_DOCKALL`、`$STDOUT_CHILD`、`$UBOUND_ROWS`、`$COLOR_RED`、`$BS_PUSHBUTTON` 等），离线或非 Windows 环境也能可靠触发补全、悬停提示、自动 `#include` 与快速修复。
+- **缺失 `#include` 头文件的快速修复（`textDocument/codeAction`）**：
+  - 声明 `codeActionProvider`（`codeActionKinds: ["quickfix"]`），并在 `server/internal/server/handlers_actions.go` 中实现针对光标/选区或诊断范围内已输入官方全局常量与 UDF 的 `Add #include <Header.au3>` 一键快速修复（`Ctrl+.`）。
+- **官方 UDF/常量、原生内置函数与宏的转到定义**：
+  - 按 `F12` / `Alt+F12` 可直接跳转到本机 `AutoIt3\Include\*.au3` 中官方 UDF 与官方全局常量的真实源码定义行（即使当前文件尚未添加 `#include`）。
+  - 新增确定性的只读 AutoIt3 声明虚拟文档（`autoit-builtin:///builtins.au3`，`server/internal/builtins/stub.go`），通过自定义 LSP 请求 `autoit/virtualDocument` 与 VS Code `autoit-builtin` `TextDocumentContentProvider`（`client/src/extension.ts`）提供，支持对原生 C++ 内置函数（`MsgBox`、`StringSplit` 等）、原生宏（`@ScriptDir`、`@error` 等）及离线官方 UDF/常量按 `F12` / `Alt+F12` 查看声明、用法文档与官方在线参考链接，同时隔离诊断/`AU3Check`、工作区索引、脚本运行与重命名操作。
+- **标准 VS Code i18n/l10n 国际化与简体中文（`zh-cn`）本地化**：
+  - **清单本地化**：新增 `package.nls.json`（英文默认）与 `package.nls.zh-cn.json`（简体中文），使 VS Code 设置项、枚举说明、命令标题和右键菜单原生支持简体中文显示。
+  - **运行时本地化（`vscode.l10n`）**：在 `package.json` 中声明 `"l10n": "./l10n"`，将 `client/src/*.ts` 中所有面向用户的运行时通知、警告/错误弹窗、状态栏文案和操作标签均改用 `vscode.l10n.t(...)` 包装，并新增 `l10n/bundle.l10n.json`（规范英文模板）与 `l10n/bundle.l10n.zh-cn.json`（简体中文），遵循 VS Code 标准双层 i18n 结构，方便后续扩展其他语言（同时保留英文输出面板语法标记与标准 AutoIt `#FUNCTION#` 函数注释头模板）。
+- **全套中英同步文档**：全部 5 组文档均已提供英文默认版与简体中文同步配套版，顶部配有语言切换链接，涵盖 [README.zh-CN.md](./README.zh-CN.md)（`README.md`）、更新日志（`CHANGELOG.zh-CN.md` / `CHANGELOG.md`）、[系统架构与技术实现](./docs/architecture.zh-CN.md)（`docs/architecture.md`，含 `--dap` 交互式调试器与单函数调试实现）、[完整配置与命令手册](./docs/configuration.zh-CN.md)（`docs/configuration.md`，涵盖全部 26 项 `autoit.*` 配置、15 项 `launch.json` 调试属性与 16 个命令）以及 [本地开发、构建与测试](./docs/development.zh-CN.md)（`docs/development.md`，含 `--dap` 测试/CI 冒烟测试及 i18n/l10n 贡献指南）。
+- **跨平台独立 `autoit-lsp` 服务端发布包与校验和（`SHA256SUMS.txt`）**：
+  - 扩展 GitHub Releases 自动化构建与打包流程，为 6 个目标平台——Windows（`amd64`、`arm64`）、Linux（`amd64`、`arm64`）与 macOS（`darwin` `amd64`、`arm64`）——提供独立的 `autoit-lsp` 可执行文件压缩包（同时支持 `--stdio` LSP 与 `--dap` 调试模式），按 `autoit-lsp-<version>-<os>-<arch>.{zip,tar.gz}` 命名（Windows 为 `.zip`，Linux/macOS 为 `.tar.gz`，每个压缩包均随附可执行文件、`LICENSE` 与 `NOTICE`），并与 `autoit-lsp-go-<version>.vsix`、`SHA256SUMS.txt` 及结构化发行说明一同发布。
+
+### 变更
+- **英文默认 `README.md` 与扩展简介更新**：参考 `loganch/AutoIt-VSCode` 的亲切风格重构英文默认 `README.md`，并在顶部提供醒目的语言切换链接指向 [README.zh-CN.md](./README.zh-CN.md)；将详尽技术文档拆分至 `docs/` 目录；更新扩展简介（`使用Go实现的 Autoit3 LSP 扩展，适用于vscode` / `An AutoIt3 LSP extension for VS Code, implemented in Go.`）。
+- **更智能的自动 `#include` 插入与传递去重**：补全现已合并本机 `StdlibIndex` 与内置 `builtins` 符号，在生成 `AdditionalTextEdits` 前同时检查直接和传递向下的 `#include` 依赖以避免重复插入，并将新增 `#include <...>` 置于已有 `#include`/`#include-once` 区块之后，或自动跳过文件头注释、顶部 `#Region` 区块、`#AutoIt3Wrapper_*`、`#RequireAdmin`、`#NoTrayIcon` 和 `#pragma` 指令后整洁插入。
+- **许可证更新（`MITNC-1.0`）**：将 `AutoIt-LSP-Go` 原创内容（`Copyright (c) 2026 Rain (MIKU-N)`）切换至 **MIT + NO CLAUDE License (MITNC-1.0)**（`LicenseRef-MITNC-1.0`，`package.json` 的 `license` 字段设为 `SEE LICENSE IN LICENSE`），同时在 [NOTICE](./NOTICE) 中明确声明并保留复用/衍生自 `loganch/AutoIt-VSCode` 资产的原始 **MIT License** 许可边界。
+- **打包、E2E 测试与 CI 规范化**：在 `.vsix` 打包中排除 `docs/**`、`README.zh-CN.md`、`CHANGELOG.zh-CN.md`、`server-packages/**` 与本地 CI 产物目录（由 `vsce` 自动将 README 相对链接改写为 GitHub 地址）；在 CI 中新增 `go vet ./...` 与 `--dap` 握手冒烟测试（`initialize` -> `disconnect`）；扩展 CI VSIX 校验项以检查 `package.nls.json`、`package.nls.zh-cn.json`、`l10n/bundle.l10n.json`、`l10n/bundle.l10n.zh-cn.json`、`NOTICE` 以及 `docs/` 排除规则；将 Windows VSIX E2E 测试套件（`test/e2e/suite.cjs`）扩展至 14 项测试，覆盖 `$GUI_EVENT_CLOSE` 自动引入补全、原生 `MsgBox` 虚拟声明转到定义、快速修复 `Add #include <...>`、`type: "autoit"` 调试器 / 15 项 `launch.json` 属性 / `autoit.debug.enableCodeLens` / 调试命令 / 智能 `F5` / `SourceBreakpoint` 注册，以及 `vscode.executeCodeLensProvider` 动态切换 `设断点` <-> `取消断点` 与 `autoit.toggleBreakpoint` 行为。
+
+### 修复
+- **不限制工作区索引文件数（`autoit.workspace.maxFiles = 0`）**：修复 `server/internal/workspace/index.go`，使 `autoit.workspace.maxFiles` 设为 `0` 时真正按文档说明取消文件扫描数量上限，而负数则回退至默认值 `2000`。
+
+### 移除
+- 移除未使用的旧版 XML 语法文件重复副本 `syntaxes/autoit.tmLanguage`（已由 `syntaxes/autoit.tmLanguage.json` 替代）、无用的 Go 字段/辅助函数以及客户端重复的文件检查工具代码。
+
+## [0.1.0] - 2026-12-18
+
+### 新增
+- **独立 Go 语言服务器（`autoit-lsp.exe`）**：
+  - 自包含的 LSP 3.17 JSON-RPC stdio 服务端，支持单请求取消（`$/cancelRequest`）与并发请求处理。
+  - 完整的 AutoIt3 词法分析器与容错结构解析器，支持 UTF-16 LSP 坐标、嵌套 `#cs`/`#ce` 块注释、`_` 跨行续行、双引号转义、`Volatile Func`、复杂变量声明（`Global`/`Local`/`Static`/`Dim`/`Const`/`Enum`）以及 Map 键名访问。
+  - 受控的后台工作区索引器，支持 `maxFiles` 上限、`exclude` 排除规则与增量更新，消除启动时的 CPU 飙升。
+  - 双向 `#include` 依赖图与工作区回退机制，完整支持转到定义、查找引用、重命名、文档符号大纲、工作区符号搜索、文档链接与代码折叠。
+  - 内嵌静态 AutoIt3 内置数据集（`builtins.json.gz`），覆盖原生函数、标准 UDF、WinAPIEx、宏、关键字、常量及 Wrapper/AU3Check/Au3Stripper 编译指令，附带 `requiredInclude` 元数据，支撑悬停提示、签名帮助与自动插入 `#include` 的智能补全。
+  - 基于临时文件的防抖实时 `AU3Check.exe` 诊断，支持并发限流与完整符号范围下划线展开。
+- **轻量 VS Code 扩展客户端**：
+  - 干净的 stdio `LanguageClient` 集成与按需隐式激活（不会在非 AutoIt 输出通道或 `.a3x` 监听时误激活）。
+  - 集成 Windows AutoIt3 工作流命令（运行、编译、构建、语法检查、Tidy、帮助文档、Au3Info、Koda、打开 Include、插入函数注释头、终止脚本、重启 LSP 服务器）以及修复后的 Windows Tidy 文档格式化支持。
+- **CI/CD**：
+  - GitHub Actions 工作流（`build-vsix.yml`），在 Ubuntu 与 Windows 上执行 Go 与 TypeScript 检查、交叉编译 `bin/autoit-lsp.exe`、打包并校验 `.vsix`，并在推送 `v*` 标签时自动发布 GitHub Release。

@@ -212,10 +212,10 @@ async function run() {
       udfHovers.includes('计算两个数字之和'),
       `Expected Chinese DocComment in _AddNumbers hover, got: ${udfHovers}`,
     );
-    console.log('[e2e] PASS (1/11): Hover for builtin MsgBox and user UDF _AddNumbers');
+    console.log('[e2e] PASS (1/14): Hover for builtin MsgBox and user UDF _AddNumbers');
   }
 
-  // 2. Completion: MsgBox, _ArrayDisplay (with #include <Array.au3> additionalTextEdits), and $g_mConfig. Map keys
+  // 2. Completion: MsgBox, _ArrayDisplay (+auto-include), $GUI_EVENT_CLOSE (+auto-include), and $g_mConfig. Map keys
   {
     // Blank indented line inside _DemoMain before `Return $iSib`
     const blankCompPos = findPos(mainDoc, '    \n    Return $iSib'.replace(/\n/g, mainDoc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n'), 4);
@@ -246,6 +246,34 @@ async function run() {
       `Expected #include <Array.au3> in additionalTextEdits, got: ${insertedIncludeText}`,
     );
 
+    // Official global constant completion ($GUI_EVENT_CLOSE with auto-insert #include <GUIConstantsEx.au3>)
+    const constCompList = await vscode.commands.executeCommand(
+      'vscode.executeCompletionItemProvider',
+      mainUri,
+      blankCompPos,
+      '$',
+    );
+    assert.ok(
+      constCompList && Array.isArray(constCompList.items),
+      'Expected $ variable/constant CompletionList',
+    );
+    const guiCloseItem = constCompList.items.find(
+      item => completionLabel(item).toLowerCase() === '$gui_event_close',
+    );
+    assert.ok(guiCloseItem, 'Expected $GUI_EVENT_CLOSE in $ completions');
+    assert.ok(
+      Array.isArray(guiCloseItem.additionalTextEdits) &&
+        guiCloseItem.additionalTextEdits.length > 0,
+      'Expected $GUI_EVENT_CLOSE to include additionalTextEdits for auto-inserting #include',
+    );
+    const guiCloseIncludeText = guiCloseItem.additionalTextEdits
+      .map(e => e.newText)
+      .join('\n');
+    assert.ok(
+      /#include\s+<GUIConstantsEx\.au3>/i.test(guiCloseIncludeText),
+      `Expected #include <GUIConstantsEx.au3> in additionalTextEdits, got: ${guiCloseIncludeText}`,
+    );
+
     // Map key completion right after `$g_mConfig.` in `Local $sHost = $g_mConfig.host`
     const mapDotPos = findPos(mainDoc, '$g_mConfig.host', '$g_mConfig.'.length);
     const mapCompList = await vscode.commands.executeCommand(
@@ -258,7 +286,7 @@ async function run() {
     const mapLabels = mapCompList.items.map(completionLabel);
     assert.ok(mapLabels.includes('host'), `Expected Map key "host", got: [${mapLabels.join(', ')}]`);
     assert.ok(mapLabels.includes('port'), `Expected Map key "port", got: [${mapLabels.join(', ')}]`);
-    console.log('[e2e] PASS (2/11): Completion for MsgBox, _ArrayDisplay (+auto-include), and $g_mConfig. Map keys');
+    console.log('[e2e] PASS (2/14): Completion for MsgBox, _ArrayDisplay (+auto-include), $GUI_EVENT_CLOSE (+auto-include), and $g_mConfig. Map keys');
   }
 
   // 3. SignatureHelp: MsgBox( and user UDF across `_` line continuation
@@ -304,10 +332,10 @@ async function run() {
       1,
       `Expected activeParameter=1 across _ continuation, got: ${sigContinued.activeParameter}`,
     );
-    console.log('[e2e] PASS (3/11): SignatureHelp for MsgBox and _-continued _AddNumbers call');
+    console.log('[e2e] PASS (3/14): SignatureHelp for MsgBox and _-continued _AddNumbers call');
   }
 
-  // 4. Go to Definition: same-file, #include path, downward include, and sibling module cross-file jump
+  // 4. Go to Definition: same-file, #include path, downward include, sibling cross-file, and native builtin virtual stub
   {
     const localHelperDeclLine = findPos(mainDoc, 'Func _LocalHelper').line;
     const addNumbersDeclLine = findPos(mathDoc, 'Func _AddNumbers').line;
@@ -369,7 +397,41 @@ async function run() {
         : false;
     });
     assert.ok(siblingDefs.length > 0, 'Expected sibling cross-file definition');
-    console.log('[e2e] PASS (4/11): Go to Definition (same-file, #include path, downward, sibling cross-file)');
+
+    // 4e. Native built-in function (MsgBox -> autoit-builtin:///builtins.au3 read-only stub)
+    const builtinDefs = extractLocations(
+      await vscode.commands.executeCommand(
+        'vscode.executeDefinitionProvider',
+        mainUri,
+        msgBoxPos,
+      ),
+    );
+    const builtinLoc = builtinDefs.find(loc => loc.uri.scheme === 'autoit-builtin');
+    assert.ok(
+      builtinLoc,
+      `Expected native MsgBox definition with autoit-builtin: URI, got: ${JSON.stringify(builtinDefs)}`,
+    );
+    assert.ok(
+      builtinLoc.uri.path.toLowerCase().endsWith('/builtins.au3'),
+      `Expected autoit-builtin:///builtins.au3 URI, got: ${builtinLoc.uri.toString()}`,
+    );
+    const builtinStubDoc = await vscode.workspace.openTextDocument(builtinLoc.uri);
+    assert.strictEqual(
+      builtinStubDoc.languageId,
+      'autoit',
+      `Expected autoit-builtin stub to have languageId=autoit, got: ${builtinStubDoc.languageId}`,
+    );
+    const stubTargetLine = builtinStubDoc.lineAt(builtinLoc.range.start.line).text;
+    assert.ok(
+      /\bFunc\s+MsgBox\s*\(/i.test(stubTargetLine),
+      `Expected Func MsgBox(...) declaration at ${builtinLoc.uri.toString()}:${builtinLoc.range.start.line}, got: ${JSON.stringify(stubTargetLine)}`,
+    );
+    assert.strictEqual(
+      vscode.languages.getDiagnostics(builtinLoc.uri).length,
+      0,
+      'Expected zero diagnostics on read-only autoit-builtin virtual document',
+    );
+    console.log('[e2e] PASS (4/14): Go to Definition (same-file, #include path, downward, sibling cross-file, native MsgBox virtual stub)');
   }
 
   // 5. DocumentLink: clickable #include links
@@ -387,7 +449,7 @@ async function run() {
       links.some(l => l.target && sameFile(l.target, siblingUri)),
       'Expected DocumentLink targeting lib/sibling.au3',
     );
-    console.log('[e2e] PASS (5/11): DocumentLink for #include statements');
+    console.log('[e2e] PASS (5/14): DocumentLink for #include statements');
   }
 
   // 6. DocumentSymbol & WorkspaceSymbol
@@ -421,7 +483,7 @@ async function run() {
         : false;
     });
     assert.ok(wsSymbols.length > 0, 'Expected WorkspaceSymbol result for _AddNumbers');
-    console.log('[e2e] PASS (6/11): DocumentSymbol & WorkspaceSymbol');
+    console.log('[e2e] PASS (6/14): DocumentSymbol & WorkspaceSymbol');
   }
 
   // 7. References: cross-file references to _AddNumbers (math.au3 + main.au3 + sibling.au3)
@@ -441,7 +503,7 @@ async function run() {
       return hasMath && hasMain && hasSibling ? locs : false;
     });
     assert.ok(refs.length >= 3, `Expected >=3 cross-file references, got ${refs.length}`);
-    console.log(`[e2e] PASS (7/11): Cross-file References (${refs.length} hits across math.au3, main.au3, sibling.au3)`);
+    console.log(`[e2e] PASS (7/14): Cross-file References (${refs.length} hits across math.au3, main.au3, sibling.au3)`);
   }
 
   // 8. FoldingRange
@@ -459,7 +521,7 @@ async function run() {
       folds.some(f => f.kind === vscode.FoldingRangeKind.Comment),
       'Expected Comment folding range for #cs..#ce',
     );
-    console.log(`[e2e] PASS (8/11): FoldingRange (${folds.length} ranges including Region & Comment)`);
+    console.log(`[e2e] PASS (8/14): FoldingRange (${folds.length} ranges including Region & Comment)`);
   }
 
   // 9. Rename
@@ -481,10 +543,125 @@ async function run() {
       edits.every(e => e.newText === '_LocalHelperRenamed'),
       'All rename edits must use _LocalHelperRenamed',
     );
-    console.log(`[e2e] PASS (9/11): Rename (${edits.length} edits produced for _LocalHelper)`);
+    console.log(`[e2e] PASS (9/14): Rename (${edits.length} edits produced for _LocalHelper)`);
   }
 
-  // 10. Real-time Diagnostics on Edit (insert unclosed Func -> diagnostic appears -> revert -> clears to 0)
+  // 10. Quick Fix (CodeAction): Add #include <...> for unincluded official constant & UDF
+  {
+    const originalText = mainDoc.getText();
+    const eolStr = mainDoc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
+    const blankLineTarget = `    ${eolStr}    Return $iSib`;
+    const blankLineStart = findPos(mainDoc, blankLineTarget, 0);
+    const blankLineEnd = findPos(mainDoc, blankLineTarget, 4);
+    const snippet = [
+      '    Local $iGuiEvt = $GUI_EVENT_CLOSE',
+      '    _ArrayDisplay($g_mConfig)',
+    ].join(eolStr);
+
+    try {
+      const inserted = await mainEditor.edit(editBuilder => {
+        editBuilder.replace(new vscode.Range(blankLineStart, blankLineEnd), snippet);
+      });
+      assert.ok(inserted, 'Failed to insert unincluded official constant/UDF snippet into main.au3');
+
+      // 10a. Quick Fix on unincluded official constant $GUI_EVENT_CLOSE
+      const constStart = findPos(mainDoc, '$GUI_EVENT_CLOSE', 0);
+      const constEnd = findPos(mainDoc, '$GUI_EVENT_CLOSE', '$GUI_EVENT_CLOSE'.length);
+      const constRange = new vscode.Range(constStart, constEnd);
+
+      const constFix = await waitFor(
+        'Quick Fix Add #include <GUIConstantsEx.au3> for $GUI_EVENT_CLOSE',
+        async () => {
+          const actions = await vscode.commands.executeCommand(
+            'vscode.executeCodeActionProvider',
+            mainUri,
+            constRange,
+            vscode.CodeActionKind.QuickFix.value,
+          );
+          if (!Array.isArray(actions)) {
+            return false;
+          }
+          return (
+            actions.find(
+              action =>
+                action &&
+                typeof action.title === 'string' &&
+                /Add\s+#include\s+<GUIConstantsEx\.au3>/i.test(action.title),
+            ) || false
+          );
+        },
+        12000,
+        200,
+      );
+      assert.ok(
+        constFix.kind && constFix.kind.value.startsWith(vscode.CodeActionKind.QuickFix.value),
+        `Expected quickfix CodeAction kind for $GUI_EVENT_CLOSE, got: ${constFix.kind?.value}`,
+      );
+      assert.ok(constFix.edit, 'Expected WorkspaceEdit on $GUI_EVENT_CLOSE Quick Fix');
+      const constMainEntry = constFix.edit.entries().find(([u]) => sameFile(u, mainUri));
+      assert.ok(constMainEntry, 'Expected $GUI_EVENT_CLOSE Quick Fix edit targeting main.au3');
+      const constEditText = constMainEntry[1].map(e => e.newText).join('\n');
+      assert.ok(
+        /#include\s+<GUIConstantsEx\.au3>/i.test(constEditText),
+        `Expected #include <GUIConstantsEx.au3> in Quick Fix edit, got: ${constEditText}`,
+      );
+
+      // 10b. Quick Fix on unincluded official UDF _ArrayDisplay
+      const udfStart = findPos(mainDoc, '_ArrayDisplay($g_mConfig)', 0);
+      const udfEnd = findPos(mainDoc, '_ArrayDisplay($g_mConfig)', '_ArrayDisplay'.length);
+      const udfRange = new vscode.Range(udfStart, udfEnd);
+
+      const udfFix = await waitFor(
+        'Quick Fix Add #include <Array.au3> for _ArrayDisplay',
+        async () => {
+          const actions = await vscode.commands.executeCommand(
+            'vscode.executeCodeActionProvider',
+            mainUri,
+            udfRange,
+            vscode.CodeActionKind.QuickFix.value,
+          );
+          if (!Array.isArray(actions)) {
+            return false;
+          }
+          return (
+            actions.find(
+              action =>
+                action &&
+                typeof action.title === 'string' &&
+                /Add\s+#include\s+<Array\.au3>/i.test(action.title),
+            ) || false
+          );
+        },
+        12000,
+        200,
+      );
+      assert.ok(
+        udfFix.kind && udfFix.kind.value.startsWith(vscode.CodeActionKind.QuickFix.value),
+        `Expected quickfix CodeAction kind for _ArrayDisplay, got: ${udfFix.kind?.value}`,
+      );
+      assert.ok(udfFix.edit, 'Expected WorkspaceEdit on _ArrayDisplay Quick Fix');
+      const udfMainEntry = udfFix.edit.entries().find(([u]) => sameFile(u, mainUri));
+      assert.ok(udfMainEntry, 'Expected _ArrayDisplay Quick Fix edit targeting main.au3');
+      const udfEditText = udfMainEntry[1].map(e => e.newText).join('\n');
+      assert.ok(
+        /#include\s+<Array\.au3>/i.test(udfEditText),
+        `Expected #include <Array.au3> in Quick Fix edit, got: ${udfEditText}`,
+      );
+    } finally {
+      const fullRange = new vscode.Range(
+        mainDoc.positionAt(0),
+        mainDoc.positionAt(mainDoc.getText().length),
+      );
+      const reverted = await mainEditor.edit(editBuilder => {
+        editBuilder.replace(fullRange, originalText);
+      });
+      assert.ok(reverted, 'Failed to revert main.au3 after Quick Fix test');
+      await mainDoc.save();
+    }
+    console.log('[e2e] PASS (10/14): Quick Fix offered Add #include <GUIConstantsEx.au3> and Add #include <Array.au3>');
+  }
+
+  // 11. Real-time Diagnostics on Edit (insert unclosed Func -> diagnostic appears -> revert -> clears to 0)
   {
     const originalText = mainDoc.getText();
     const eolStr = mainDoc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
@@ -528,10 +705,10 @@ async function run() {
       12000,
       150,
     );
-    console.log(`[e2e] PASS (10/11): Live Diagnostics reported "${badDiags[0].message}" and cleared cleanly on revert`);
+    console.log(`[e2e] PASS (11/14): Live Diagnostics reported "${badDiags[0].message}" and cleared cleanly on revert`);
   }
 
-  // 11. Restart Server command + verify Hover still works afterwards
+  // 12. Restart Server command + verify Hover still works afterwards
   {
     await vscode.commands.executeCommand('autoit.restartServer');
     const postRestartHover = await waitFor(
@@ -549,10 +726,256 @@ async function run() {
       250,
     );
     assert.ok(postRestartHover.includes('MsgBox'), 'Expected MsgBox hover after autoit.restartServer');
-    console.log('[e2e] PASS (11/11): autoit.restartServer succeeded and Hover remained healthy');
+    console.log('[e2e] PASS (12/14): autoit.restartServer succeeded and Hover remained healthy');
   }
 
-  console.log('[e2e] ALL 11 REAL VS CODE VSIX E2E TESTS PASSED!');
+  // 13. Debugger contribution, debug/breakpoint commands, settings, and breakpoint API registration
+  {
+    const registeredCommands = await vscode.commands.getCommands(true);
+    const expectedDebugCommands = [
+      'autoit.debugScript',
+      'autoit.debugFunction',
+      'autoit.toggleFunctionBreakpoint',
+      'autoit.toggleBreakpoint',
+      'autoit.addConditionalBreakpoint',
+    ];
+    for (const cmd of expectedDebugCommands) {
+      assert.ok(
+        registeredCommands.includes(cmd),
+        `Expected ${cmd} command to be registered`,
+      );
+    }
+
+    const contributes = ext.packageJSON && ext.packageJSON.contributes;
+    assert.ok(contributes, 'Expected extension packageJSON.contributes');
+
+    const configProps = contributes.configuration?.properties || {};
+    const enableCodeLensProp = configProps['autoit.debug.enableCodeLens'];
+    assert.ok(
+      enableCodeLensProp &&
+        enableCodeLensProp.type === 'boolean' &&
+        enableCodeLensProp.default === true,
+      `Expected autoit.debug.enableCodeLens boolean setting defaulting to true, got: ${JSON.stringify(enableCodeLensProp)}`,
+    );
+
+    const breakpoints = Array.isArray(contributes.breakpoints) ? contributes.breakpoints : [];
+    assert.ok(
+      breakpoints.some(bp => bp && bp.language === 'autoit'),
+      'Expected contributes.breakpoints to enable language "autoit"',
+    );
+
+    const debuggers = Array.isArray(contributes.debuggers) ? contributes.debuggers : [];
+    const autoitDebugger = debuggers.find(d => d && d.type === 'autoit');
+    assert.ok(autoitDebugger, 'Expected contributes.debuggers entry with type "autoit"');
+    assert.ok(
+      Array.isArray(autoitDebugger.languages) && autoitDebugger.languages.includes('autoit'),
+      'Expected autoit debugger contribution to target language "autoit"',
+    );
+
+    const launchProps = autoitDebugger.configurationAttributes?.launch?.properties || {};
+    const expectedLaunchProps = [
+      'program',
+      'args',
+      'entryFunction',
+      'entryArgs',
+      'cwd',
+      'aiPath',
+      'useX64',
+      'includePaths',
+      'stopOnEntry',
+      'justMyCode',
+      'runAsAdmin',
+      'expectElevation',
+      'followElevation',
+      'elevationTimeoutMs',
+      'outputCodePage',
+    ];
+    for (const prop of expectedLaunchProps) {
+      assert.ok(
+        Object.prototype.hasOwnProperty.call(launchProps, prop),
+        `Expected autoit launch configuration attribute "${prop}"`,
+      );
+    }
+
+    const keybindings = Array.isArray(contributes.keybindings) ? contributes.keybindings : [];
+    const runScriptF5 = keybindings.find(
+      kb => kb && kb.command === 'autoit.runScript' && String(kb.key).toLowerCase() === 'f5',
+    );
+    assert.ok(runScriptF5, 'Expected F5 keybinding for autoit.runScript');
+    assert.ok(
+      String(runScriptF5.when).includes('!inDebugMode') &&
+        String(runScriptF5.when).includes('!autoit.hasBreakpoints'),
+      `Expected smart F5 when clause with !inDebugMode && !autoit.hasBreakpoints, got: ${runScriptF5.when}`,
+    );
+
+    const testBreakpoint = new vscode.SourceBreakpoint(
+      new vscode.Location(mainUri, new vscode.Position(0, 0)),
+    );
+    vscode.debug.addBreakpoints([testBreakpoint]);
+    try {
+      assert.ok(
+        vscode.debug.breakpoints.length > 0,
+        'Expected VS Code to register SourceBreakpoint for .au3 document',
+      );
+    } finally {
+      vscode.debug.removeBreakpoints([testBreakpoint]);
+    }
+
+    console.log('[e2e] PASS (13/14): Debugger contribution, 15 launch attributes, autoit.debug.enableCodeLens, debug commands, smart F5 rule, and breakpoint registration verified');
+  }
+
+  // 14. Function CodeLens (Debug Func / Breakpoint) and quick breakpoint toggling
+  {
+    const localHelperDeclLine = findPos(mainDoc, 'Func _LocalHelper').line;
+    const localHelperFirstExecLine = findPos(mainDoc, 'Local $iRes = _AddNumbers').line;
+    const demoMainDeclLine = findPos(mainDoc, 'Func _DemoMain').line;
+    const demoMainFirstExecLine = findPos(mainDoc, 'Local $iVal = _LocalHelper').line;
+
+    const lenses = await waitFor(
+      'Function CodeLens items on main.au3',
+      async () => {
+        const res = await vscode.commands.executeCommand(
+          'vscode.executeCodeLensProvider',
+          mainUri,
+        );
+        return Array.isArray(res) && res.length >= 4 ? res : false;
+      },
+      12000,
+      200,
+    );
+
+    const helperDebugLens = lenses.find(
+      lens =>
+        lens.range.start.line === localHelperDeclLine &&
+        lens.command &&
+        lens.command.command === 'autoit.debugFunction',
+    );
+    assert.ok(
+      helperDebugLens,
+      `Expected autoit.debugFunction CodeLens above Func _LocalHelper (line ${localHelperDeclLine})`,
+    );
+    assert.strictEqual(
+      helperDebugLens.command.arguments?.[1]?.name,
+      '_LocalHelper',
+      'Expected _LocalHelper funcInfo argument on Debug Func CodeLens',
+    );
+
+    const helperBpLens = lenses.find(
+      lens =>
+        lens.range.start.line === localHelperDeclLine &&
+        lens.command &&
+        lens.command.command === 'autoit.toggleFunctionBreakpoint',
+    );
+    assert.ok(
+      helperBpLens,
+      `Expected autoit.toggleFunctionBreakpoint CodeLens above Func _LocalHelper (line ${localHelperDeclLine})`,
+    );
+    assert.strictEqual(
+      helperBpLens.command.arguments?.[1],
+      localHelperFirstExecLine,
+      `Expected firstExecLine=${localHelperFirstExecLine} on _LocalHelper Breakpoint CodeLens`,
+    );
+
+    const demoDebugLens = lenses.find(
+      lens =>
+        lens.range.start.line === demoMainDeclLine &&
+        lens.command &&
+        lens.command.command === 'autoit.debugFunction',
+    );
+    assert.ok(
+      demoDebugLens,
+      `Expected autoit.debugFunction CodeLens above Func _DemoMain (line ${demoMainDeclLine})`,
+    );
+
+    const hasMainBpAtLine = line =>
+      vscode.debug.breakpoints.some(
+        bp =>
+          bp instanceof vscode.SourceBreakpoint &&
+          sameFile(bp.location.uri, mainUri) &&
+          bp.location.range.start.line === line,
+      );
+
+    try {
+      // Toggle breakpoint via CodeLens command and verify CodeLens switches to Remove Breakpoint.
+      await vscode.commands.executeCommand(
+        'autoit.toggleFunctionBreakpoint',
+        mainUri,
+        localHelperFirstExecLine,
+      );
+      await waitFor(
+        'SourceBreakpoint added via autoit.toggleFunctionBreakpoint',
+        () => hasMainBpAtLine(localHelperFirstExecLine),
+        5000,
+        100,
+      );
+
+      const updatedBpLens = await waitFor(
+        'CodeLens switched to Remove Breakpoint',
+        async () => {
+          const updated = await vscode.commands.executeCommand(
+            'vscode.executeCodeLensProvider',
+            mainUri,
+          );
+          if (!Array.isArray(updated)) {
+            return false;
+          }
+          const lens = updated.find(
+            item =>
+              item.range.start.line === localHelperDeclLine &&
+              item.command &&
+              item.command.command === 'autoit.toggleFunctionBreakpoint',
+          );
+          return lens && String(lens.command.title).includes('$(debug-breakpoint-disabled)')
+            ? lens
+            : false;
+        },
+        5000,
+        150,
+      );
+      assert.ok(updatedBpLens, 'Expected Remove Breakpoint CodeLens after adding breakpoint');
+
+      await vscode.commands.executeCommand(
+        'autoit.toggleFunctionBreakpoint',
+        mainUri,
+        localHelperFirstExecLine,
+      );
+      await waitFor(
+        'SourceBreakpoint removed via autoit.toggleFunctionBreakpoint',
+        () => !hasMainBpAtLine(localHelperFirstExecLine),
+        5000,
+        100,
+      );
+
+      // Toggle breakpoint on active editor line via autoit.toggleBreakpoint.
+      const cursorPos = new vscode.Position(demoMainFirstExecLine, 0);
+      mainEditor.selection = new vscode.Selection(cursorPos, cursorPos);
+      await vscode.commands.executeCommand('autoit.toggleBreakpoint');
+      await waitFor(
+        'SourceBreakpoint added via autoit.toggleBreakpoint',
+        () => hasMainBpAtLine(demoMainFirstExecLine),
+        5000,
+        100,
+      );
+      await vscode.commands.executeCommand('autoit.toggleBreakpoint');
+      await waitFor(
+        'SourceBreakpoint removed via autoit.toggleBreakpoint',
+        () => !hasMainBpAtLine(demoMainFirstExecLine),
+        5000,
+        100,
+      );
+    } finally {
+      const leftover = vscode.debug.breakpoints.filter(
+        bp => bp instanceof vscode.SourceBreakpoint && sameFile(bp.location.uri, mainUri),
+      );
+      if (leftover.length > 0) {
+        vscode.debug.removeBreakpoints(leftover);
+      }
+    }
+
+    console.log('[e2e] PASS (14/14): Function CodeLens (Debug Func / Breakpoint) and quick breakpoint toggling verified');
+  }
+
+  console.log('[e2e] ALL 14 REAL VS CODE VSIX E2E TESTS PASSED!');
 }
 
 module.exports = { run };

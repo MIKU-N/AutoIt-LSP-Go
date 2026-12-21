@@ -1,4 +1,3 @@
-import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import {
@@ -12,9 +11,11 @@ import type {
   ServerOptions,
 } from 'vscode-languageclient/node';
 import { registerAutoItCommands } from './commands';
+import { registerAutoItDebugger } from './debug';
 import {
   buildInitializationOptions,
   buildLspSettings,
+  isExistingFile,
   loadResolvedConfig,
   syncIncludePathsToRegistry,
 } from './config';
@@ -31,26 +32,28 @@ const LANGUAGE_CONFIG: vscode.LanguageConfiguration = {
   },
 };
 
+const VIRTUAL_DOC_SCHEME = 'autoit-builtin';
+const VIRTUAL_DOC_REQUEST = 'autoit/virtualDocument';
+
+interface VirtualDocumentParams {
+  uri: string;
+}
+
+interface VirtualDocumentResult {
+  content?: string;
+}
+
 let client: LanguageClient | undefined;
 let processRunner: AutoItProcessRunner | undefined;
 let formatterController: AutoItFormatterController | undefined;
 let lspOutputChannel: vscode.OutputChannel | undefined;
 let au3FileWatcher: vscode.FileSystemWatcher | undefined;
+let virtualDocChangeEmitter: vscode.EventEmitter<vscode.Uri> | undefined;
 let currentConfig: ResolvedAutoItConfig | undefined;
+let startInFlight: Promise<boolean> | null = null;
 let restartInFlight: Promise<void> | null = null;
 
-function isExistingFile(filePath: string): boolean {
-  if (!filePath) {
-    return false;
-  }
-  try {
-    return fs.statSync(filePath).isFile();
-  } catch {
-    return false;
-  }
-}
-
-interface BinaryResolution {
+export interface BinaryResolution {
   binaryPath?: string;
   searchedPaths: string[];
   customOverrideMissing?: string;
@@ -62,7 +65,7 @@ interface BinaryResolution {
  * 2. Windows: `bin/autoit-lsp-${process.arch}.exe` -> `bin/autoit-lsp.exe`
  * 3. Non-Windows dev fallback: `bin/autoit-lsp-${process.platform}-${process.arch}` -> `bin/autoit-lsp-${process.arch}` -> `bin/autoit-lsp`
  */
-function resolveServerBinary(
+export function resolveServerBinary(
   context: vscode.ExtensionContext,
   config: ResolvedAutoItConfig,
 ): BinaryResolution {
@@ -115,7 +118,114 @@ async function stopLanguageClient(): Promise<void> {
   }
 }
 
+function raceWithCancellation<T>(
+  promise: Promise<T>,
+  token: vscode.CancellationToken,
+): Promise<void> {
+  if (token.isCancellationRequested) {
+    return Promise.resolve();
+  }
+  return new Promise<void>(resolve => {
+    let settled = false;
+    let cancelSub: vscode.Disposable | undefined;
+    const done = (): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cancelSub?.dispose();
+      resolve();
+    };
+    cancelSub = token.onCancellationRequested(done);
+    void promise.then(done, done);
+  });
+}
+
+function refreshOpenVirtualDocuments(): void {
+  if (!virtualDocChangeEmitter) {
+    return;
+  }
+  for (const doc of vscode.workspace.textDocuments) {
+    if (doc.uri.scheme === VIRTUAL_DOC_SCHEME) {
+      virtualDocChangeEmitter.fire(doc.uri);
+    }
+  }
+}
+
+function createBuiltinContentProvider(): vscode.TextDocumentContentProvider {
+  return {
+    get onDidChange(): vscode.Event<vscode.Uri> | undefined {
+      return virtualDocChangeEmitter?.event;
+    },
+    async provideTextDocumentContent(
+      uri: vscode.Uri,
+      token: vscode.CancellationToken,
+    ): Promise<string> {
+      if (token.isCancellationRequested) {
+        return '';
+      }
+
+      if (restartInFlight) {
+        await raceWithCancellation(restartInFlight, token);
+      }
+      if (!token.isCancellationRequested && startInFlight) {
+        await raceWithCancellation(startInFlight, token);
+      }
+      if (token.isCancellationRequested) {
+        return '';
+      }
+
+      const activeClient = client;
+      if (!activeClient || activeClient.state !== State.Running) {
+        lspOutputChannel?.appendLine(
+          `[client] Virtual document requested while LSP server is not running: ${uri.toString()}`,
+        );
+        return `; ${vscode.l10n.t(
+          'AutoIt LSP (Go) server is not running. Start or restart the server to view built-in AutoIt3 declarations.',
+        )}\n`;
+      }
+
+      try {
+        const params: VirtualDocumentParams = { uri: uri.toString() };
+        const result = await activeClient.sendRequest<VirtualDocumentResult | null | undefined>(
+          VIRTUAL_DOC_REQUEST,
+          params,
+          token,
+        );
+        if (token.isCancellationRequested) {
+          return '';
+        }
+        return typeof result?.content === 'string' ? result.content : '';
+      } catch (err) {
+        if (token.isCancellationRequested) {
+          return '';
+        }
+        const message = err instanceof Error ? err.message : String(err);
+        lspOutputChannel?.appendLine(
+          `[client] Failed to load virtual document "${uri.toString()}": ${message}`,
+        );
+        return `; ${vscode.l10n.t('Failed to load built-in AutoIt3 declarations: {0}', message)}\n`;
+      }
+    },
+  };
+}
+
 async function startLanguageClient(
+  context: vscode.ExtensionContext,
+  config: ResolvedAutoItConfig,
+): Promise<boolean> {
+  const startPromise = startLanguageClientInternal(context, config);
+  startInFlight = startPromise;
+  try {
+    return await startPromise;
+  } finally {
+    if (startInFlight === startPromise) {
+      startInFlight = null;
+    }
+  }
+}
+
+async function startLanguageClientInternal(
   context: vscode.ExtensionContext,
   config: ResolvedAutoItConfig,
 ): Promise<boolean> {
@@ -132,17 +242,26 @@ async function startLanguageClient(
   const resolution = resolveServerBinary(context, config);
   if (!resolution.binaryPath) {
     if (resolution.customOverrideMissing) {
-      const msg = `AutoIt LSP (Go): Configured server binary not found at "${resolution.customOverrideMissing}" (autoit.lsp.path).`;
-      lspOutputChannel.appendLine(`[client] ${msg}`);
-      void vscode.window.showErrorMessage(msg);
+      lspOutputChannel.appendLine(
+        `[client] Configured server binary not found at "${resolution.customOverrideMissing}" (autoit.lsp.path).`,
+      );
+      void vscode.window.showErrorMessage(
+        vscode.l10n.t(
+          'AutoIt LSP (Go): Configured server binary not found at "{0}" (autoit.lsp.path).',
+          resolution.customOverrideMissing,
+        ),
+      );
     } else {
       const searched = resolution.searchedPaths.join(', ');
-      const msg =
-        `AutoIt LSP (Go): Language server binary not found. ` +
-        `Set "autoit.lsp.path" to a valid autoit-lsp binary or reinstall the extension.`;
-      lspOutputChannel.appendLine(`[client] ${msg}`);
+      lspOutputChannel.appendLine(
+        '[client] Language server binary not found. Set "autoit.lsp.path" to a valid autoit-lsp binary or reinstall the extension.',
+      );
       lspOutputChannel.appendLine(`[client] Searched paths: ${searched}`);
-      void vscode.window.showWarningMessage(msg);
+      void vscode.window.showWarningMessage(
+        vscode.l10n.t(
+          'AutoIt LSP (Go): Language server binary not found. Set "autoit.lsp.path" to a valid autoit-lsp binary or reinstall the extension.',
+        ),
+      );
     }
     return false;
   }
@@ -199,6 +318,7 @@ async function startLanguageClient(
   try {
     await newClient.start();
     lspOutputChannel.appendLine('[client] AutoIt Go LSP server is running.');
+    refreshOpenVirtualDocuments();
     return true;
   } catch (err) {
     if (client === newClient) {
@@ -206,7 +326,9 @@ async function startLanguageClient(
     }
     const message = err instanceof Error ? err.message : String(err);
     lspOutputChannel.appendLine(`[client] Failed to start AutoIt Go LSP server: ${message}`);
-    void vscode.window.showErrorMessage(`AutoIt LSP (Go): Failed to start server: ${message}`);
+    void vscode.window.showErrorMessage(
+      vscode.l10n.t('AutoIt LSP (Go): Failed to start server: {0}', message),
+    );
     return false;
   }
 }
@@ -228,7 +350,7 @@ async function restartLanguageClient(
 
       const started = await startLanguageClient(context, currentConfig);
       if (started && notifyUser) {
-        vscode.window.setStatusBarMessage('AutoIt Go LSP server restarted.', 3000);
+        vscode.window.setStatusBarMessage(vscode.l10n.t('AutoIt Go LSP server restarted.'), 3000);
       }
     } finally {
       restartInFlight = null;
@@ -273,6 +395,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   };
 
   context.subscriptions.push(...registerAutoItCommands(getConfig, processRunner));
+  context.subscriptions.push(
+    ...registerAutoItDebugger(getConfig, () => resolveServerBinary(context, getConfig())),
+  );
 
   context.subscriptions.push(
     vscode.commands.registerCommand('autoit.restartServer', async () => {
@@ -315,6 +440,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
   );
 
+  virtualDocChangeEmitter = new vscode.EventEmitter<vscode.Uri>();
+  context.subscriptions.push(
+    virtualDocChangeEmitter,
+    vscode.workspace.registerTextDocumentContentProvider(
+      VIRTUAL_DOC_SCHEME,
+      createBuiltinContentProvider(),
+    ),
+  );
+
   await startLanguageClient(context, currentConfig);
 }
 
@@ -324,6 +458,8 @@ export async function deactivate(): Promise<void> {
 
   formatterController?.dispose();
   formatterController = undefined;
+
+  virtualDocChangeEmitter = undefined;
 
   await stopLanguageClient();
   currentConfig = undefined;

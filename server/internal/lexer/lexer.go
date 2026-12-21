@@ -308,7 +308,7 @@ func matchBlockCommentDirective(s string) (kwLen int, isStart bool, isEnd bool) 
 	for i < len(s) && isDirectiveChar(s[i]) {
 		i++
 	}
-	// Must be followed by end-of-input, whitespace, ';', or newline (not e.g. '.' or '='? Actually #cs= is not valid; wait: only non-directive chars stop the loop, check boundary).
+	// Must be followed by EOF, whitespace, ';', or newline to form a valid block comment directive.
 	if i < len(s) {
 		next := s[i]
 		if next != ' ' && next != '\t' && next != '\r' && next != '\n' && next != ';' {
@@ -503,7 +503,7 @@ func (s *scanner) scanIncludeTarget(open byte) {
 }
 
 // scanString scans a single- or double-quoted AutoIt3 string literal.
-// AutoIt3 escapes embedded quotes by doubling them ("" or ''); backslash is literal.
+// AutoIt3 escapes embedded quotes by doubling them (doubled double or single quotes); backslash is literal.
 func (s *scanner) scanString(quote byte) {
 	start := s.pos()
 	s.advanceASCII() // consume opening quote

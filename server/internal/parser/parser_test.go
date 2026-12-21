@@ -380,10 +380,10 @@ func TestDocument_CallContextAt(t *testing.T) {
 			wantOK:     true,
 		},
 		{
-			name:       "after closing paren Foo(Bar(1, 2), )|",
-			line:       0,
-			char:       16,
-			wantOK:     false,
+			name:   "after closing paren Foo(Bar(1, 2), )|",
+			line:   0,
+			char:   16,
+			wantOK: false,
 		},
 		{
 			name:       "across line continuation param 1",
@@ -418,16 +418,16 @@ func TestDocument_CallContextAt(t *testing.T) {
 			wantOK:     true,
 		},
 		{
-			name:       "If grouping paren is not a function call",
-			line:       4,
-			char:       5,
-			wantOK:     false,
+			name:   "If grouping paren is not a function call",
+			line:   4,
+			char:   5,
+			wantOK: false,
 		},
 		{
-			name:       "Func declaration header is not a call",
-			line:       5,
-			char:       18,
-			wantOK:     false,
+			name:   "Func declaration header is not a call",
+			line:   5,
+			char:   18,
+			wantOK: false,
 		},
 	}
 

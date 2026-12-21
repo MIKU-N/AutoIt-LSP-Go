@@ -1,7 +1,7 @@
-import * as cp from 'child_process';
-import * as fs from 'fs';
-import * as os from 'os';
-import * as path from 'path';
+import * as cp from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import * as vscode from 'vscode';
 
 export type LspLogLevel = 'error' | 'warn' | 'info' | 'debug';
@@ -134,17 +134,17 @@ export function resolveVariables(inputPath: string, workspaceFolderOverride?: st
     : getWorkspaceFolderContext();
 
   if (result.includes('${workspaceFolder}')) {
-    result = result.replace(/\$\{workspaceFolder\}/g, ws.fsPath);
+    result = result.replaceAll('${workspaceFolder}', () => ws.fsPath);
   }
   if (result.includes('${workspaceFolderBasename}')) {
-    result = result.replace(/\$\{workspaceFolderBasename\}/g, ws.name);
+    result = result.replaceAll('${workspaceFolderBasename}', () => ws.name);
   }
   if (result.includes('${home}')) {
     const homeDir = os.homedir() || process.env.USERPROFILE || process.env.HOME || '';
-    result = result.replace(/\$\{home\}/g, homeDir);
+    result = result.replaceAll('${home}', () => homeDir);
   }
   if (result.includes('${cwd}')) {
-    result = result.replace(/\$\{cwd\}/g, process.cwd());
+    result = result.replaceAll('${cwd}', () => process.cwd());
   }
   if (result.includes('${env:')) {
     result = result.replace(/\$\{env:([^}]+)\}/g, (_match, varName: string) => {

@@ -138,10 +138,7 @@ func TestVirtualStubGenerationDeterministicAndValidSyntax(t *testing.T) {
 	// Parse the generated stub with the AutoIt3 parser: must produce 0 syntax errors.
 	doc := parser.Parse(stub1.URI, stub1.Content)
 	if len(doc.SyntaxErrors) != 0 {
-		limit := len(doc.SyntaxErrors)
-		if limit > 10 {
-			limit = 10
-		}
+		limit := min(len(doc.SyntaxErrors), 10)
 		t.Fatalf("VirtualStub generated %d syntax errors (first %d): %+v", len(doc.SyntaxErrors), limit, doc.SyntaxErrors[:limit])
 	}
 

@@ -47,15 +47,12 @@ func startPlatformProcess(_ context.Context, cfg processConfig) (runningProcess,
 		pid: cmd.Process.Pid,
 	}
 
-	p.ioWg.Add(2)
-	go func() {
-		defer p.ioWg.Done()
+	p.ioWg.Go(func() {
 		streamProcessPipe(stdoutPipe, "stdout", cfg.OutputCodePage, cfg.OnOutput)
-	}()
-	go func() {
-		defer p.ioWg.Done()
+	})
+	p.ioWg.Go(func() {
 		streamProcessPipe(stderrPipe, "stderr", cfg.OutputCodePage, cfg.OnOutput)
-	}()
+	})
 
 	return p, nil
 }
@@ -78,8 +75,7 @@ func (p *otherProcess) Wait() (int, error) {
 		p.ioWg.Wait()
 		err := p.cmd.Wait()
 		if err != nil {
-			var exitErr *exec.ExitError
-			if errors.As(err, &exitErr) {
+			if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 				p.code = exitErr.ExitCode()
 				return
 			}

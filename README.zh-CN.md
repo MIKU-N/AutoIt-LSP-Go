@@ -4,7 +4,9 @@
 
 [![GitHub Release](https://img.shields.io/github/v/release/MIKU-N/AutoIt-LSP-Go)](https://github.com/MIKU-N/AutoIt-LSP-Go/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/MIKU-N/AutoIt-LSP-Go/build-vsix.yml?branch=main&label=CI)](https://github.com/MIKU-N/AutoIt-LSP-Go/actions/workflows/build-vsix.yml)
-[![VS Code](https://img.shields.io/badge/VS%20Code-%5E1.90.0-007ACC)](https://code.visualstudio.com/)
+[![VS Code](https://img.shields.io/badge/VS%20Code-%5E1.107.0-007ACC)](https://code.visualstudio.com/)
+[![Go](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![Node.js](https://img.shields.io/badge/Node.js-26%20LTS-5FA04E?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-blue)](./LICENSE)
 
 使用Go实现的 Autoit3 LSP 扩展，适用于vscode。把繁重的代码分析放进独立的 Go 可执行程序（`autoit-lsp.exe`）中执行，让大型 AutoIt3 项目也能保持流畅不卡顿，同时提供完整的智能补全、自动补 `#include`、跨文件与内置符号跳转、实时 `AU3Check` 查错、Windows 交互式断点调试（`--dap`）以及经典 AutoIt3 工具集成。
@@ -19,7 +21,7 @@
 2. 在 VS Code 中按 `Ctrl+Shift+X` 打开扩展面板 → 点击右上角 `...` → **从 VSIX 安装...**，选择下载的文件；或直接用命令行安装：
 
    ```bash
-   code --install-extension autoit-lsp-go-0.2.0.vsix
+   code --install-extension autoit-lsp-go-0.2.1.vsix
    ```
 
 3. 打开任意 `.au3` 文件即可自动按需启动，无需手动开启。
@@ -30,7 +32,7 @@
 
 **环境要求：**
 
-- **VS Code**：`1.90.0` 及以上
+- **VS Code**：`1.107.0` 及以上
 - **[AutoIt3](https://www.autoitscript.com/site/autoit/downloads/)**：Windows 下自动识别默认安装目录与注册表路径
 - **[SciTE4AutoIt3](https://www.autoitscript.com/site/autoit-script-editor/downloads/)**（可选，完整安装）：用于编译、构建、Tidy 格式化与 Koda 窗体设计器
 

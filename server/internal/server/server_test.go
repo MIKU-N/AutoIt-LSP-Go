@@ -482,10 +482,8 @@ func TestHoverBuiltinAndUserUDF(t *testing.T) {
 	// 1. Built-in function hover (`MsgBox`)
 	var hov protocol.Hover
 	h.callOK("textDocument/hover", protocol.HoverParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: mainURI},
-			Position:     posOf(t, mainSrc, "MsgBox"),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: mainURI},
+		Position:     posOf(t, mainSrc, "MsgBox"),
 	}, &hov)
 	if !strings.Contains(hov.Contents.Value, "MsgBox") {
 		t.Fatalf("expected MsgBox hover docs, got: %q", hov.Contents.Value)
@@ -494,10 +492,8 @@ func TestHoverBuiltinAndUserUDF(t *testing.T) {
 	// 2. Built-in macro hover (`@CRLF`)
 	hov = protocol.Hover{}
 	h.callOK("textDocument/hover", protocol.HoverParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: mainURI},
-			Position:     posOf(t, mainSrc, "@CRLF"),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: mainURI},
+		Position:     posOf(t, mainSrc, "@CRLF"),
 	}, &hov)
 	if hov.Contents.Value == "" {
 		t.Fatalf("expected @CRLF hover content, got empty")
@@ -506,10 +502,8 @@ func TestHoverBuiltinAndUserUDF(t *testing.T) {
 	// 3. Built-in constant hover (`$MB_OK`)
 	hov = protocol.Hover{}
 	h.callOK("textDocument/hover", protocol.HoverParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: mainURI},
-			Position:     posOf(t, mainSrc, "$MB_OK"),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: mainURI},
+		Position:     posOf(t, mainSrc, "$MB_OK"),
 	}, &hov)
 	if !strings.Contains(hov.Contents.Value, "MsgBoxConstants.au3") {
 		t.Fatalf("expected $MB_OK hover to mention MsgBoxConstants.au3, got: %q", hov.Contents.Value)
@@ -518,10 +512,8 @@ func TestHoverBuiltinAndUserUDF(t *testing.T) {
 	// 4. User UDF hover (`MyAdd`) -> signature + doc comment + filename
 	hov = protocol.Hover{}
 	h.callOK("textDocument/hover", protocol.HoverParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: mainURI},
-			Position:     posOf(t, mainSrc, "MyAdd(1"),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: mainURI},
+		Position:     posOf(t, mainSrc, "MyAdd(1"),
 	}, &hov)
 	if !strings.Contains(hov.Contents.Value, "Func MyAdd($a, ByRef $b = 1)") ||
 		!strings.Contains(hov.Contents.Value, "Computes the sum of two values.") ||
@@ -532,10 +524,8 @@ func TestHoverBuiltinAndUserUDF(t *testing.T) {
 	// 5. User Global Const variable hover (`$gTimeout`)
 	hov = protocol.Hover{}
 	h.callOK("textDocument/hover", protocol.HoverParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: mainURI},
-			Position:     posOf(t, mainSrc, "$gTimeout &"),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: mainURI},
+		Position:     posOf(t, mainSrc, "$gTimeout &"),
 	}, &hov)
 	if !strings.Contains(hov.Contents.Value, "Global Const") || !strings.Contains(hov.Contents.Value, "$gTimeout") {
 		t.Fatalf("unexpected $gTimeout hover:\n%s", hov.Contents.Value)
@@ -544,10 +534,8 @@ func TestHoverBuiltinAndUserUDF(t *testing.T) {
 	// 6. User Map variable hover (`$gCfg`) -> shows Map keys
 	hov = protocol.Hover{}
 	h.callOK("textDocument/hover", protocol.HoverParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: mainURI},
-			Position:     posOf(t, mainSrc, "$gCfg.host)"),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: mainURI},
+		Position:     posOf(t, mainSrc, "$gCfg.host)"),
 	}, &hov)
 	if !strings.Contains(hov.Contents.Value, "host") || !strings.Contains(hov.Contents.Value, "port") {
 		t.Fatalf("expected Map keys in $gCfg hover, got:\n%s", hov.Contents.Value)
@@ -556,10 +544,8 @@ func TestHoverBuiltinAndUserUDF(t *testing.T) {
 	// 7. `#include` hover -> shows resolved path
 	hov = protocol.Hover{}
 	h.callOK("textDocument/hover", protocol.HoverParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: mainURI},
-			Position:     posOf(t, mainSrc, "helper.au3"),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: mainURI},
+		Position:     posOf(t, mainSrc, "helper.au3"),
 	}, &hov)
 	if !strings.Contains(hov.Contents.Value, "Resolved:") || !strings.Contains(hov.Contents.Value, "helper.au3") {
 		t.Fatalf("expected resolved include path in hover, got:\n%s", hov.Contents.Value)
@@ -596,10 +582,8 @@ func TestCompletionMapKeysAndAutoInsertInclude(t *testing.T) {
 	// 1. `$mUser.` Map key completion
 	var list protocol.CompletionList
 	h.callOK("textDocument/completion", protocol.CompletionParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: uri},
-			Position:     posAfter(t, src, "\"a@b.c\"\n    $mUser."),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: uri},
+		Position:     posAfter(t, src, "\"a@b.c\"\n    $mUser."),
 		Context: &protocol.CompletionContext{
 			TriggerKind:      protocol.CompletionTriggerCharacter,
 			TriggerCharacter: ".",
@@ -625,10 +609,8 @@ func TestCompletionMapKeysAndAutoInsertInclude(t *testing.T) {
 	// 2. General completion: `_ArrayDisplay` should attach AdditionalTextEdits inserting `#include <Array.au3>\n` at line 2
 	list = protocol.CompletionList{}
 	h.callOK("textDocument/completion", protocol.CompletionParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: uri},
-			Position:     posAfter(t, src, "_ArrayDis"),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: uri},
+		Position:     posAfter(t, src, "_ArrayDis"),
 	}, &list)
 
 	var arrayItem *protocol.CompletionItem
@@ -652,10 +634,8 @@ func TestCompletionMapKeysAndAutoInsertInclude(t *testing.T) {
 	// 3. `$` prefix completion: scoped param + local + builtin `$MB_OK` with autoInsertInclude
 	list = protocol.CompletionList{}
 	h.callOK("textDocument/completion", protocol.CompletionParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: uri},
-			Position:     posAfter(t, src, "$MB_O"),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: uri},
+		Position:     posAfter(t, src, "$MB_O"),
 		Context: &protocol.CompletionContext{
 			TriggerKind:      protocol.CompletionTriggerCharacter,
 			TriggerCharacter: "$",
@@ -684,10 +664,8 @@ func TestCompletionMapKeysAndAutoInsertInclude(t *testing.T) {
 	// 4. `@` macro completion and `#` directive completion
 	list = protocol.CompletionList{}
 	h.callOK("textDocument/completion", protocol.CompletionParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: uri},
-			Position:     posAfter(t, src, "@CR"),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: uri},
+		Position:     posAfter(t, src, "@CR"),
 	}, &list)
 	foundMacro := false
 	for _, it := range list.Items {
@@ -702,10 +680,8 @@ func TestCompletionMapKeysAndAutoInsertInclude(t *testing.T) {
 
 	list = protocol.CompletionList{}
 	h.callOK("textDocument/completion", protocol.CompletionParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: uri},
-			Position:     posAfter(t, src, "#inc"),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: uri},
+		Position:     posAfter(t, src, "#inc"),
 	}, &list)
 	foundDirective := false
 	for _, it := range list.Items {
@@ -724,10 +700,8 @@ func TestCompletionMapKeysAndAutoInsertInclude(t *testing.T) {
 
 	list = protocol.CompletionList{}
 	h.callOK("textDocument/completion", protocol.CompletionParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: uri},
-			Position:     posAfter(t, srcWithArray, "_ArrayDis"),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: uri},
+		Position:     posAfter(t, srcWithArray, "_ArrayDis"),
 	}, &list)
 
 	arrayItem = nil
@@ -773,10 +747,8 @@ func TestSignatureHelpNestedAndContinuation(t *testing.T) {
 	// 1. Nested inner call: `InnerFunc(1, |2)` -> InnerFunc, activeParameter = 1
 	var sig protocol.SignatureHelp
 	h.callOK("textDocument/signatureHelp", protocol.SignatureHelpParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: uri},
-			Position:     posAfter(t, src, "InnerFunc(1, "),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: uri},
+		Position:     posAfter(t, src, "InnerFunc(1, "),
 	}, &sig)
 	if len(sig.Signatures) != 1 || !strings.HasPrefix(sig.Signatures[0].Label, "InnerFunc(") || sig.ActiveParameter != 1 {
 		t.Fatalf("unexpected inner signature help: %+v", sig)
@@ -785,10 +757,8 @@ func TestSignatureHelpNestedAndContinuation(t *testing.T) {
 	// 2. Across `_` line continuation: on second line before `3` -> OuterFunc, activeParameter = 1
 	sig = protocol.SignatureHelp{}
 	h.callOK("textDocument/signatureHelp", protocol.SignatureHelpParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: uri},
-			Position:     posOf(t, src, "3, 4, 5)"),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: uri},
+		Position:     posOf(t, src, "3, 4, 5)"),
 	}, &sig)
 	if len(sig.Signatures) != 1 || !strings.HasPrefix(sig.Signatures[0].Label, "OuterFunc(") || sig.ActiveParameter != 1 {
 		t.Fatalf("unexpected continuation signature help: %+v", sig)
@@ -797,10 +767,8 @@ func TestSignatureHelpNestedAndContinuation(t *testing.T) {
 	// 3. Overflow parameter clamping: 4th arg `5` in 3-param OuterFunc -> clamped to 2
 	sig = protocol.SignatureHelp{}
 	h.callOK("textDocument/signatureHelp", protocol.SignatureHelpParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: uri},
-			Position:     posOf(t, src, "5)"),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: uri},
+		Position:     posOf(t, src, "5)"),
 	}, &sig)
 	if len(sig.Signatures) != 1 || sig.ActiveParameter != 2 {
 		t.Fatalf("expected ActiveParameter clamped to 2, got %+v", sig)
@@ -809,10 +777,8 @@ func TestSignatureHelpNestedAndContinuation(t *testing.T) {
 	// 4. Built-in function signature help (`MsgBox`)
 	sig = protocol.SignatureHelp{}
 	h.callOK("textDocument/signatureHelp", protocol.SignatureHelpParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: uri},
-			Position:     posOf(t, src, `"Body")`),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: uri},
+		Position:     posOf(t, src, `"Body")`),
 	}, &sig)
 	if len(sig.Signatures) != 1 || !strings.Contains(sig.Signatures[0].Label, "MsgBox") || sig.ActiveParameter != 2 {
 		t.Fatalf("unexpected MsgBox signature help: %+v", sig)
@@ -876,10 +842,8 @@ func TestDefinitionSameFileIncludeDownwardAndSibling(t *testing.T) {
 	// 1. Same-file local variable definition (`$gLocal`)
 	var locs []protocol.Location
 	h.callOK("textDocument/definition", protocol.DefinitionParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: consumerURI},
-			Position:     posOf(t, consumerSrc, "$gLocal)"),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: consumerURI},
+		Position:     posOf(t, consumerSrc, "$gLocal)"),
 	}, &locs)
 	if len(locs) != 1 || workspace.CanonicalURI(locs[0].URI) != workspace.CanonicalURI(consumerURI) || locs[0].Range.Start.Line != 1 {
 		t.Fatalf("unexpected same-file local var definition: %+v", locs)
@@ -888,10 +852,8 @@ func TestDefinitionSameFileIncludeDownwardAndSibling(t *testing.T) {
 	// 2. `#include` path jump (`main.au3` -> `shared.au3` {0,0})
 	locs = nil
 	h.callOK("textDocument/definition", protocol.DefinitionParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: mainURI},
-			Position:     posOf(t, mainSrc, "shared.au3"),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: mainURI},
+		Position:     posOf(t, mainSrc, "shared.au3"),
 	}, &locs)
 	if len(locs) != 1 || workspace.CanonicalURI(locs[0].URI) != workspace.CanonicalURI(sharedURI) ||
 		locs[0].Range.Start.Line != 0 || locs[0].Range.Start.Character != 0 {
@@ -901,10 +863,8 @@ func TestDefinitionSameFileIncludeDownwardAndSibling(t *testing.T) {
 	// 3. Downward include definition (`leaf.au3` -> `shared.au3`)
 	locs = nil
 	h.callOK("textDocument/definition", protocol.DefinitionParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: leafURI},
-			Position:     posOf(t, leafSrc, "SharedHelper"),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: leafURI},
+		Position:     posOf(t, leafSrc, "SharedHelper"),
 	}, &locs)
 	if len(locs) != 1 || workspace.CanonicalURI(locs[0].URI) != workspace.CanonicalURI(sharedURI) || locs[0].Range.Start.Line != 1 {
 		t.Fatalf("unexpected downward include definition: %+v", locs)
@@ -913,10 +873,8 @@ func TestDefinitionSameFileIncludeDownwardAndSibling(t *testing.T) {
 	// 4. Sibling module function definition (`consumer.au3` -> `shared.au3` via `main.au3`!)
 	locs = nil
 	h.callOK("textDocument/definition", protocol.DefinitionParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: consumerURI},
-			Position:     posOf(t, consumerSrc, "SharedHelper"),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: consumerURI},
+		Position:     posOf(t, consumerSrc, "SharedHelper"),
 	}, &locs)
 	if len(locs) != 1 || workspace.CanonicalURI(locs[0].URI) != workspace.CanonicalURI(sharedURI) || locs[0].Range.Start.Line != 1 {
 		t.Fatalf("expected sibling function definition in shared.au3, got: %+v", locs)
@@ -925,10 +883,8 @@ func TestDefinitionSameFileIncludeDownwardAndSibling(t *testing.T) {
 	// 5. Sibling module global variable definition (`consumer.au3` -> `$gSharedCfg` in `shared.au3`!)
 	locs = nil
 	h.callOK("textDocument/definition", protocol.DefinitionParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: consumerURI},
-			Position:     posOf(t, consumerSrc, "$gSharedCfg"),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: consumerURI},
+		Position:     posOf(t, consumerSrc, "$gSharedCfg"),
 	}, &locs)
 	if len(locs) != 1 || workspace.CanonicalURI(locs[0].URI) != workspace.CanonicalURI(sharedURI) || locs[0].Range.Start.Line != 0 {
 		t.Fatalf("expected sibling global var definition in shared.au3, got: %+v", locs)
@@ -985,11 +941,9 @@ func TestReferencesSymbolsLinksFoldingAndRename(t *testing.T) {
 	// 1. References: local variable `$tmp` stays strictly inside `CalcVal` (does NOT include `OtherFunc`)
 	var refs []protocol.Location
 	h.callOK("textDocument/references", protocol.ReferenceParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: modURI},
-			Position:     posOf(t, modSrc, "$tmp > 0"),
-		},
-		Context: protocol.ReferenceContext{IncludeDeclaration: true},
+		TextDocument: protocol.TextDocumentIdentifier{URI: modURI},
+		Position:     posOf(t, modSrc, "$tmp > 0"),
+		Context:      protocol.ReferenceContext{IncludeDeclaration: true},
 	}, &refs)
 	if len(refs) != 3 {
 		t.Fatalf("expected 3 scoped references (decl+2 uses) for $tmp in CalcVal, got %d: %+v", len(refs), refs)
@@ -1003,11 +957,9 @@ func TestReferencesSymbolsLinksFoldingAndRename(t *testing.T) {
 	// 2. References: function `CalcVal` with includeDeclaration false vs true (zero duplicates)
 	refs = nil
 	h.callOK("textDocument/references", protocol.ReferenceParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: modURI},
-			Position:     posOf(t, modSrc, "CalcVal($x)"),
-		},
-		Context: protocol.ReferenceContext{IncludeDeclaration: false},
+		TextDocument: protocol.TextDocumentIdentifier{URI: modURI},
+		Position:     posOf(t, modSrc, "CalcVal($x)"),
+		Context:      protocol.ReferenceContext{IncludeDeclaration: false},
 	}, &refs)
 	if len(refs) != 2 {
 		t.Fatalf("expected 2 non-declaration references for CalcVal, got %d: %+v", len(refs), refs)
@@ -1015,11 +967,9 @@ func TestReferencesSymbolsLinksFoldingAndRename(t *testing.T) {
 
 	refs = nil
 	h.callOK("textDocument/references", protocol.ReferenceParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: modURI},
-			Position:     posOf(t, modSrc, "CalcVal($x)"),
-		},
-		Context: protocol.ReferenceContext{IncludeDeclaration: true},
+		TextDocument: protocol.TextDocumentIdentifier{URI: modURI},
+		Position:     posOf(t, modSrc, "CalcVal($x)"),
+		Context:      protocol.ReferenceContext{IncludeDeclaration: true},
 	}, &refs)
 	if len(refs) != 3 {
 		t.Fatalf("expected 3 references (incl decl) for CalcVal, got %d: %+v", len(refs), refs)
@@ -1111,10 +1061,8 @@ func TestReferencesSymbolsLinksFoldingAndRename(t *testing.T) {
 	}
 	for _, tc := range rejectPositions {
 		resp := h.call("textDocument/prepareRename", protocol.PrepareRenameParams{
-			TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-				TextDocument: protocol.TextDocumentIdentifier{URI: tc.uri},
-				Position:     tc.pos,
-			},
+			TextDocument: protocol.TextDocumentIdentifier{URI: tc.uri},
+			Position:     tc.pos,
 		})
 		if resp.Error != nil {
 			t.Fatalf("prepareRename on %s returned unexpected error: %v", tc.name, resp.Error)
@@ -1127,10 +1075,8 @@ func TestReferencesSymbolsLinksFoldingAndRename(t *testing.T) {
 	// 8. PrepareRename + Rename on local variable `$tmp` (omitting '$' -> automatically preserved!)
 	var prep protocol.PrepareRenameResult
 	h.callOK("textDocument/prepareRename", protocol.PrepareRenameParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: modURI},
-			Position:     posOf(t, modSrc, "$tmp > 0"),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: modURI},
+		Position:     posOf(t, modSrc, "$tmp > 0"),
 	}, &prep)
 	if prep.Placeholder != "$tmp" {
 		t.Fatalf("expected prepareRename placeholder $tmp, got %+v", prep)
@@ -1138,11 +1084,9 @@ func TestReferencesSymbolsLinksFoldingAndRename(t *testing.T) {
 
 	var edit protocol.WorkspaceEdit
 	h.callOK("textDocument/rename", protocol.RenameParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: modURI},
-			Position:     posOf(t, modSrc, "$tmp > 0"),
-		},
-		NewName: "localSum", // intentionally omit '$' to verify prefix preservation
+		TextDocument: protocol.TextDocumentIdentifier{URI: modURI},
+		Position:     posOf(t, modSrc, "$tmp > 0"),
+		NewName:      "localSum", // intentionally omit '$' to verify prefix preservation
 	}, &edit)
 	if len(edit.Changes) != 1 || len(edit.Changes[modURI]) != 3 {
 		t.Fatalf("expected 3 scoped edits in mod.au3 only, got %+v", edit.Changes)
@@ -1159,11 +1103,9 @@ func TestReferencesSymbolsLinksFoldingAndRename(t *testing.T) {
 	// 9. Rename user function `CalcVal` across both `mod.au3` and `app.au3`
 	edit = protocol.WorkspaceEdit{}
 	h.callOK("textDocument/rename", protocol.RenameParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: modURI},
-			Position:     posOf(t, modSrc, "CalcVal($x)"),
-		},
-		NewName: "ComputeVal",
+		TextDocument: protocol.TextDocumentIdentifier{URI: modURI},
+		Position:     posOf(t, modSrc, "CalcVal($x)"),
+		NewName:      "ComputeVal",
 	}, &edit)
 	if len(edit.Changes[modURI]) != 1 || len(edit.Changes[appURI]) != 2 {
 		t.Fatalf("expected 1 edit in mod.au3 and 2 edits in app.au3, got %+v", edit.Changes)
@@ -1434,10 +1376,8 @@ func TestVSCodeClientCompatibility(t *testing.T) {
 
 	var locs []protocol.Location
 	h.callOK("textDocument/definition", protocol.DefinitionParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: queryURI},
-			Position:     posOf(t, src, "WinHelper(1)"),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: queryURI},
+		Position:     posOf(t, src, "WinHelper(1)"),
 	}, &locs)
 	if len(locs) != 1 || locs[0].Range.Start.Line != 0 {
 		t.Fatalf("expected definition via Windows drive URI normalization, got %+v", locs)

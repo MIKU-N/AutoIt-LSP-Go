@@ -13,8 +13,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const createNoWindow = 0x08000000
-
 var (
 	kernel32DLL             = windows.NewLazySystemDLL("kernel32.dll")
 	procGetACP              = kernel32DLL.NewProc("GetACP")
@@ -121,9 +119,7 @@ func multiByteToUTF8(cp uint32, raw []byte) (string, bool) {
 	if written <= 0 {
 		return "", false
 	}
-	if written > len(wide) {
-		written = len(wide)
-	}
+	written = min(written, len(wide))
 
 	return string(utf16.Decode(wide[:written])), true
 }
@@ -132,6 +128,6 @@ func multiByteToUTF8(cp uint32, raw []byte) (string, bool) {
 func configureCommand(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		HideWindow:    true,
-		CreationFlags: createNoWindow,
+		CreationFlags: windows.CREATE_NO_WINDOW,
 	}
 }

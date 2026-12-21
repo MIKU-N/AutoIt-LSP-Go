@@ -41,10 +41,8 @@ func TestAutoIncludeCuratedConstantsTransitiveSuppressAndLocalStdlib(t *testing.
 
 	var list protocol.CompletionList
 	h.callOK("textDocument/completion", protocol.CompletionParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: uri},
-			Position:     posAfter(t, src, "$GUI_EVENT_"),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: uri},
+		Position:     posAfter(t, src, "$GUI_EVENT_"),
 		Context: &protocol.CompletionContext{
 			TriggerKind:      protocol.CompletionTriggerCharacter,
 			TriggerCharacter: "$",
@@ -77,10 +75,8 @@ func TestAutoIncludeCuratedConstantsTransitiveSuppressAndLocalStdlib(t *testing.
 
 	list = protocol.CompletionList{}
 	h.callOK("textDocument/completion", protocol.CompletionParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: transURI},
-			Position:     posAfter(t, transSrc, "$GUI_EVENT_"),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: transURI},
+		Position:     posAfter(t, transSrc, "$GUI_EVENT_"),
 	}, &list)
 	guiClose := findCompletionItem(list.Items, "$GUI_EVENT_CLOSE")
 	if guiClose == nil {
@@ -117,10 +113,8 @@ func TestAutoIncludeCuratedConstantsTransitiveSuppressAndLocalStdlib(t *testing.
 	// Constant completion includes local stdlib constant with auto-include.
 	list = protocol.CompletionList{}
 	h.callOK("textDocument/completion", protocol.CompletionParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: uri},
-			Position:     posAfter(t, src, "$GUI_EVENT_"),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: uri},
+		Position:     posAfter(t, src, "$GUI_EVENT_"),
 	}, &list)
 	localConst := findCompletionItem(list.Items, "$LOCAL_STD_MAGIC")
 	if localConst == nil {
@@ -136,10 +130,8 @@ func TestAutoIncludeCuratedConstantsTransitiveSuppressAndLocalStdlib(t *testing.
 	h.didOpen(fnURI, 1, fnSrc)
 	list = protocol.CompletionList{}
 	h.callOK("textDocument/completion", protocol.CompletionParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: fnURI},
-			Position:     posAfter(t, fnSrc, "_MyLocal"),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: fnURI},
+		Position:     posAfter(t, fnSrc, "_MyLocal"),
 	}, &list)
 	localFn := findCompletionItem(list.Items, "_MyLocalStdHelper")
 	if localFn == nil {
@@ -418,10 +410,8 @@ func TestDefinitionNativeMacroStdlibAndVirtualDocument(t *testing.T) {
 	} {
 		var locs []protocol.Location
 		hOffline.callOK("textDocument/definition", protocol.DefinitionParams{
-			TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-				TextDocument: protocol.TextDocumentIdentifier{URI: uri},
-				Position:     posOf(t, src, tc.needle),
-			},
+			TextDocument: protocol.TextDocumentIdentifier{URI: uri},
+			Position:     posOf(t, src, tc.needle),
 		}, &locs)
 		if len(locs) != 1 {
 			t.Fatalf("offline definition(%s) = %+v, want 1 location", tc.needle, locs)
@@ -458,10 +448,8 @@ func TestDefinitionNativeMacroStdlibAndVirtualDocument(t *testing.T) {
 	// Immediately test on-demand header fallback (even before waiting for async stdlib scan!).
 	var locs []protocol.Location
 	hLocal.callOK("textDocument/definition", protocol.DefinitionParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: uri},
-			Position:     posOf(t, src, "_ArrayDisplay"),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: uri},
+		Position:     posOf(t, src, "_ArrayDisplay"),
 	}, &locs)
 	if len(locs) != 1 || workspace.CanonicalURI(locs[0].URI) != workspace.CanonicalURI(arrayURI) || locs[0].Range.Start.Line != 2 {
 		t.Fatalf("expected _ArrayDisplay to jump to real Array.au3 line 2, got %+v", locs)
@@ -473,10 +461,8 @@ func TestDefinitionNativeMacroStdlibAndVirtualDocument(t *testing.T) {
 	// $GUI_EVENT_CLOSE jumps to real GUIConstantsEx.au3 line 2!
 	locs = nil
 	hLocal.callOK("textDocument/definition", protocol.DefinitionParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: uri},
-			Position:     posOf(t, src, "$GUI_EVENT_CLOSE"),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: uri},
+		Position:     posOf(t, src, "$GUI_EVENT_CLOSE"),
 	}, &locs)
 	if len(locs) != 1 || workspace.CanonicalURI(locs[0].URI) != workspace.CanonicalURI(guiExURI) || locs[0].Range.Start.Line != 2 {
 		t.Fatalf("expected $GUI_EVENT_CLOSE to jump to real GUIConstantsEx.au3 line 2, got %+v", locs)
@@ -485,10 +471,8 @@ func TestDefinitionNativeMacroStdlibAndVirtualDocument(t *testing.T) {
 	// Local-only stdlib constant jumps to real LocalOnlyConstants.au3 line 1!
 	locs = nil
 	hLocal.callOK("textDocument/definition", protocol.DefinitionParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: uri},
-			Position:     posOf(t, src, "$ONLY_IN_LOCAL_STDLIB"),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: uri},
+		Position:     posOf(t, src, "$ONLY_IN_LOCAL_STDLIB"),
 	}, &locs)
 	if len(locs) != 1 || workspace.CanonicalURI(locs[0].URI) != workspace.CanonicalURI(localOnlyURI) || locs[0].Range.Start.Line != 1 {
 		t.Fatalf("expected $ONLY_IN_LOCAL_STDLIB to jump to real LocalOnlyConstants.au3 line 1, got %+v", locs)
@@ -497,10 +481,8 @@ func TestDefinitionNativeMacroStdlibAndVirtualDocument(t *testing.T) {
 	// Native MsgBox still jumps to virtual stub even when local AutoIt3 is installed!
 	locs = nil
 	hLocal.callOK("textDocument/definition", protocol.DefinitionParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: uri},
-			Position:     posOf(t, src, "MsgBox"),
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: uri},
+		Position:     posOf(t, src, "MsgBox"),
 	}, &locs)
 	if len(locs) != 1 || locs[0].URI != builtins.VirtualStubURI {
 		t.Fatalf("expected native MsgBox to jump to virtual stub, got %+v", locs)
@@ -549,10 +531,8 @@ func TestVirtualBuiltinURISafetyGuards(t *testing.T) {
 
 	// prepareRename must return null on autoit-builtin URI.
 	prepResp := h.call("textDocument/prepareRename", protocol.PrepareRenameParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: virtualURI},
-			Position:     protocol.Position{Line: 0, Character: 0},
-		},
+		TextDocument: protocol.TextDocumentIdentifier{URI: virtualURI},
+		Position:     protocol.Position{Line: 0, Character: 0},
 	})
 	if prepResp.Error != nil || strings.TrimSpace(string(prepResp.Result)) != "null" {
 		t.Fatalf("expected null prepareRename on virtual URI, got result=%s err=%v", string(prepResp.Result), prepResp.Error)
@@ -560,11 +540,9 @@ func TestVirtualBuiltinURISafetyGuards(t *testing.T) {
 
 	// rename must return an error on autoit-builtin URI.
 	renResp := h.call("textDocument/rename", protocol.RenameParams{
-		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
-			TextDocument: protocol.TextDocumentIdentifier{URI: virtualURI},
-			Position:     protocol.Position{Line: 0, Character: 0},
-		},
-		NewName: "NewName",
+		TextDocument: protocol.TextDocumentIdentifier{URI: virtualURI},
+		Position:     protocol.Position{Line: 0, Character: 0},
+		NewName:      "NewName",
 	})
 	if renResp.Error == nil {
 		t.Fatalf("expected rename error on virtual URI, got result=%s", string(renResp.Result))

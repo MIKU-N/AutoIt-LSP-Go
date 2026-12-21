@@ -21,8 +21,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const createNoWindow = 0x08000000
-
 var (
 	shell32DLL        = windows.NewLazySystemDLL("shell32.dll")
 	procShellExecuteW = shell32DLL.NewProc("ShellExecuteW")
@@ -55,7 +53,7 @@ func startNormalProcessWindows(cfg processConfig) (runningProcess, error) {
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		HideWindow:    true,
-		CreationFlags: createNoWindow,
+		CreationFlags: windows.CREATE_NO_WINDOW,
 	}
 
 	stdoutPipe, err := cmd.StdoutPipe()
@@ -76,15 +74,12 @@ func startNormalProcessWindows(cfg processConfig) (runningProcess, error) {
 		pid: cmd.Process.Pid,
 	}
 
-	p.ioWg.Add(2)
-	go func() {
-		defer p.ioWg.Done()
+	p.ioWg.Go(func() {
 		streamProcessPipe(stdoutPipe, "stdout", cfg.OutputCodePage, cfg.OnOutput)
-	}()
-	go func() {
-		defer p.ioWg.Done()
+	})
+	p.ioWg.Go(func() {
 		streamProcessPipe(stderrPipe, "stderr", cfg.OutputCodePage, cfg.OnOutput)
-	}()
+	})
 
 	return p, nil
 }
@@ -100,8 +95,7 @@ func (p *normalWinProcess) Wait() (int, error) {
 		p.ioWg.Wait()
 		err := p.cmd.Wait()
 		if err != nil {
-			var exitErr *exec.ExitError
-			if errors.As(err, &exitErr) {
+			if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 				p.code = exitErr.ExitCode()
 				return
 			}
@@ -235,7 +229,7 @@ func killProcessTree(pid int) error {
 	cmd := exec.CommandContext(ctx, "taskkill", "/PID", strconv.Itoa(pid), "/T", "/F")
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		HideWindow:    true,
-		CreationFlags: createNoWindow,
+		CreationFlags: windows.CREATE_NO_WINDOW,
 	}
 	rawOut, err := cmd.CombinedOutput()
 	if err == nil {
@@ -250,8 +244,7 @@ func killProcessTree(pid int) error {
 	if strings.Contains(lower, "not found") || strings.Contains(lower, "not running") {
 		return nil
 	}
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) && exitErr.ExitCode() == 128 {
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() == 128 {
 		// Exit code 128 indicates the target PID had already exited.
 		return nil
 	}

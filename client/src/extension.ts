@@ -1,4 +1,4 @@
-import * as path from 'path';
+import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
   DidChangeConfigurationNotification,
@@ -46,7 +46,7 @@ interface VirtualDocumentResult {
 let client: LanguageClient | undefined;
 let processRunner: AutoItProcessRunner | undefined;
 let formatterController: AutoItFormatterController | undefined;
-let lspOutputChannel: vscode.OutputChannel | undefined;
+let lspOutputChannel: vscode.LogOutputChannel | undefined;
 let au3FileWatcher: vscode.FileSystemWatcher | undefined;
 let virtualDocChangeEmitter: vscode.EventEmitter<vscode.Uri> | undefined;
 let currentConfig: ResolvedAutoItConfig | undefined;
@@ -114,7 +114,7 @@ async function stopLanguageClient(): Promise<void> {
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    lspOutputChannel?.appendLine(`[client] Error while stopping AutoIt Go LSP server: ${message}`);
+    lspOutputChannel?.error(`[client] Error while stopping AutoIt Go LSP server: ${message}`);
   }
 }
 
@@ -177,7 +177,7 @@ function createBuiltinContentProvider(): vscode.TextDocumentContentProvider {
 
       const activeClient = client;
       if (!activeClient || activeClient.state !== State.Running) {
-        lspOutputChannel?.appendLine(
+        lspOutputChannel?.warn(
           `[client] Virtual document requested while LSP server is not running: ${uri.toString()}`,
         );
         return `; ${vscode.l10n.t(
@@ -201,7 +201,7 @@ function createBuiltinContentProvider(): vscode.TextDocumentContentProvider {
           return '';
         }
         const message = err instanceof Error ? err.message : String(err);
-        lspOutputChannel?.appendLine(
+        lspOutputChannel?.error(
           `[client] Failed to load virtual document "${uri.toString()}": ${message}`,
         );
         return `; ${vscode.l10n.t('Failed to load built-in AutoIt3 declarations: {0}', message)}\n`;
@@ -230,7 +230,7 @@ async function startLanguageClientInternal(
   config: ResolvedAutoItConfig,
 ): Promise<boolean> {
   if (!lspOutputChannel) {
-    lspOutputChannel = vscode.window.createOutputChannel('AutoIt LSP (Go)');
+    lspOutputChannel = vscode.window.createOutputChannel('AutoIt LSP (Go)', { log: true });
     context.subscriptions.push(lspOutputChannel);
   }
   if (!au3FileWatcher) {
@@ -242,7 +242,7 @@ async function startLanguageClientInternal(
   const resolution = resolveServerBinary(context, config);
   if (!resolution.binaryPath) {
     if (resolution.customOverrideMissing) {
-      lspOutputChannel.appendLine(
+      lspOutputChannel.error(
         `[client] Configured server binary not found at "${resolution.customOverrideMissing}" (autoit.lsp.path).`,
       );
       void vscode.window.showErrorMessage(
@@ -253,10 +253,10 @@ async function startLanguageClientInternal(
       );
     } else {
       const searched = resolution.searchedPaths.join(', ');
-      lspOutputChannel.appendLine(
+      lspOutputChannel.warn(
         '[client] Language server binary not found. Set "autoit.lsp.path" to a valid autoit-lsp binary or reinstall the extension.',
       );
-      lspOutputChannel.appendLine(`[client] Searched paths: ${searched}`);
+      lspOutputChannel.warn(`[client] Searched paths: ${searched}`);
       void vscode.window.showWarningMessage(
         vscode.l10n.t(
           'AutoIt LSP (Go): Language server binary not found. Set "autoit.lsp.path" to a valid autoit-lsp binary or reinstall the extension.',
@@ -266,7 +266,7 @@ async function startLanguageClientInternal(
     return false;
   }
 
-  lspOutputChannel.appendLine(`[client] Starting Go LSP server: ${resolution.binaryPath}`);
+  lspOutputChannel.info(`[client] Starting Go LSP server: ${resolution.binaryPath}`);
 
   const executable: Executable = {
     command: resolution.binaryPath,
@@ -317,7 +317,7 @@ async function startLanguageClientInternal(
 
   try {
     await newClient.start();
-    lspOutputChannel.appendLine('[client] AutoIt Go LSP server is running.');
+    lspOutputChannel.info('[client] AutoIt Go LSP server is running.');
     refreshOpenVirtualDocuments();
     return true;
   } catch (err) {
@@ -325,7 +325,7 @@ async function startLanguageClientInternal(
       client = undefined;
     }
     const message = err instanceof Error ? err.message : String(err);
-    lspOutputChannel.appendLine(`[client] Failed to start AutoIt Go LSP server: ${message}`);
+    lspOutputChannel.error(`[client] Failed to start AutoIt Go LSP server: ${message}`);
     void vscode.window.showErrorMessage(
       vscode.l10n.t('AutoIt LSP (Go): Failed to start server: {0}', message),
     );
@@ -370,7 +370,7 @@ async function pushConfigToServer(config: ResolvedAutoItConfig): Promise<void> {
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    lspOutputChannel?.appendLine(`[client] Failed to send configuration update: ${message}`);
+    lspOutputChannel?.error(`[client] Failed to send configuration update: ${message}`);
   }
 }
 

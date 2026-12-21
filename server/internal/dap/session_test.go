@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -378,7 +380,7 @@ func dialMockRuntime(t *testing.T, addr string) *mockRuntimeClient {
 	t.Helper()
 	var conn IPCConn
 	var err error
-	for i := 0; i < 40; i++ {
+	for range 40 {
 		conn, err = DialIPC(addr)
 		if err == nil {
 			break
@@ -507,7 +509,7 @@ func TestSessionFullDAPLifecycle(t *testing.T) {
 	initResp := h.call("initialize", InitializeRequestArguments{
 		ClientID:      "vscode",
 		AdapterID:     "autoit",
-		LinesStartAt1: ptrBool(true),
+		LinesStartAt1: new(true),
 	})
 	if !initResp.Success {
 		t.Fatalf("initialize failed: %s", initResp.Message)
@@ -800,7 +802,7 @@ func TestSessionFullDAPLifecycle(t *testing.T) {
 	}
 	h.waitEvent("terminated", 2*time.Second)
 
-	if _, err := os.Stat(sDir); !os.IsNotExist(err) {
+	if _, err := os.Stat(sDir); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("expected shadowDir %s to be cleaned up, stat err=%v", sDir, err)
 	}
 
@@ -932,7 +934,7 @@ func TestSessionRequireAdminUACHandoff(t *testing.T) {
 	}
 	h.waitEvent("terminated", 2*time.Second)
 
-	if _, err := os.Stat(sDir); !os.IsNotExist(err) {
+	if _, err := os.Stat(sDir); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("expected shadowDir cleaned up after terminate, err=%v", err)
 	}
 }
@@ -975,7 +977,7 @@ func TestSessionDynamicRunAsElevationHandoff(t *testing.T) {
 
 	launchResp := h.call("launch", LaunchRequestArguments{
 		Program:            scriptPath,
-		FollowElevation:    ptrBool(true),
+		FollowElevation:    new(true),
 		ElevationTimeoutMs: 5000,
 	})
 	if !launchResp.Success {
@@ -1081,7 +1083,7 @@ func TestSessionOverlappingElevationHandoff(t *testing.T) {
 
 	h.call("initialize", nil)
 	h.waitEvent("initialized", 2*time.Second)
-	h.call("launch", LaunchRequestArguments{Program: scriptPath, FollowElevation: ptrBool(true)})
+	h.call("launch", LaunchRequestArguments{Program: scriptPath, FollowElevation: new(true)})
 	h.call("setBreakpoints", SetBreakpointsArguments{
 		Source:      Source{Path: scriptPath},
 		Breakpoints: []SourceBreakpoint{{Line: 2}},
@@ -1235,7 +1237,7 @@ func TestSessionUACTimeoutCleanTermination(t *testing.T) {
 	mu.Lock()
 	sDir := shadowDir
 	mu.Unlock()
-	if _, err := os.Stat(sDir); !os.IsNotExist(err) {
+	if _, err := os.Stat(sDir); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("expected shadowDir cleaned up after UAC timeout, err=%v", err)
 	}
 }
@@ -1831,7 +1833,7 @@ func TestSessionEntryFunctionAutoBreakInspectStepAndCleanup(t *testing.T) {
 	h.waitEvent("exited", 2*time.Second)
 	h.waitEvent("terminated", 2*time.Second)
 
-	if _, err := os.Stat(sDir); !os.IsNotExist(err) {
+	if _, err := os.Stat(sDir); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("expected shadowDir %s cleaned up, err=%v", sDir, err)
 	}
 }
@@ -1975,10 +1977,8 @@ func TestSessionEntryFunctionNotFoundError(t *testing.T) {
 	sDir := shadowDir
 	mu.Unlock()
 	if sDir != "" {
-		if _, err := os.Stat(sDir); !os.IsNotExist(err) {
+		if _, err := os.Stat(sDir); !errors.Is(err, fs.ErrNotExist) {
 			t.Fatalf("expected shadowDir %s cleaned up on launch failure, err=%v", sDir, err)
 		}
 	}
 }
-
-func ptrBool(v bool) *bool { return &v }

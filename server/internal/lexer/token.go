@@ -290,17 +290,11 @@ func (li *LineIndex) PositionAt(offset int) Position {
 	}
 
 	// Find the first line starting strictly after offset, then step back one.
-	line := sort.Search(len(li.lineStarts), func(i int) bool {
+	line := max(sort.Search(len(li.lineStarts), func(i int) bool {
 		return li.lineStarts[i] > offset
-	}) - 1
-	if line < 0 {
-		line = 0
-	}
+	})-1, 0)
 
-	limit := offset
-	if limit > li.lineEnds[line] {
-		limit = li.lineEnds[line]
-	}
+	limit := min(offset, li.lineEnds[line])
 
 	char := utf16Len(li.source[li.lineStarts[line]:limit])
 	return Position{

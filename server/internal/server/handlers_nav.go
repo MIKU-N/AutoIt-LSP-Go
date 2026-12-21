@@ -1,9 +1,11 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -192,21 +194,14 @@ func (c *locationCollector) sorted() []protocol.Location {
 	if len(c.locs) == 0 {
 		return []protocol.Location{}
 	}
-	sort.Slice(c.locs, func(i, j int) bool {
-		a, b := c.locs[i], c.locs[j]
-		if a.URI != b.URI {
-			return a.URI < b.URI
-		}
-		if a.Range.Start.Line != b.Range.Start.Line {
-			return a.Range.Start.Line < b.Range.Start.Line
-		}
-		if a.Range.Start.Character != b.Range.Start.Character {
-			return a.Range.Start.Character < b.Range.Start.Character
-		}
-		if a.Range.End.Line != b.Range.End.Line {
-			return a.Range.End.Line < b.Range.End.Line
-		}
-		return a.Range.End.Character < b.Range.End.Character
+	slices.SortFunc(c.locs, func(a, b protocol.Location) int {
+		return cmp.Or(
+			cmp.Compare(a.URI, b.URI),
+			cmp.Compare(a.Range.Start.Line, b.Range.Start.Line),
+			cmp.Compare(a.Range.Start.Character, b.Range.Start.Character),
+			cmp.Compare(a.Range.End.Line, b.Range.End.Line),
+			cmp.Compare(a.Range.End.Character, b.Range.End.Character),
+		)
 	})
 	return c.locs
 }
@@ -895,10 +890,7 @@ func (s *Server) handleDocumentSymbol(ctx context.Context, params protocol.Docum
 			name = "#Region"
 		}
 		startLine := reg.StartLine
-		endLine := reg.EndLine
-		if endLine < startLine {
-			endLine = startLine
-		}
+		endLine := max(reg.EndLine, startLine)
 		startEndChar := 0
 		endEndChar := 0
 		if doc.Lines != nil {
@@ -922,12 +914,11 @@ func (s *Server) handleDocumentSymbol(ctx context.Context, params protocol.Docum
 		})
 	}
 
-	sort.SliceStable(symbols, func(i, j int) bool {
-		a, b := symbols[i].Range.Start, symbols[j].Range.Start
-		if a.Line != b.Line {
-			return a.Line < b.Line
-		}
-		return a.Character < b.Character
+	slices.SortStableFunc(symbols, func(a, b protocol.DocumentSymbol) int {
+		return cmp.Or(
+			cmp.Compare(a.Range.Start.Line, b.Range.Start.Line),
+			cmp.Compare(a.Range.Start.Character, b.Range.Start.Character),
+		)
 	})
 
 	return symbols, nil

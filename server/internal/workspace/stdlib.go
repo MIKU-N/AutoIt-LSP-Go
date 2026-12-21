@@ -1,12 +1,13 @@
 package workspace
 
 import (
+	"cmp"
 	"context"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 
@@ -246,12 +247,9 @@ func (w *Workspace) scanStdlibLocked(ctx context.Context) error {
 		consts []StdlibSymbol
 	}
 
-	workers := min(runtime.NumCPU(), 4)
-	if workers < 1 {
-		workers = 1
-	}
-	if len(jobs) > 0 && workers > len(jobs) {
-		workers = len(jobs)
+	workers := max(min(runtime.NumCPU(), 4), 1)
+	if len(jobs) > 0 {
+		workers = min(workers, len(jobs))
 	}
 
 	results := make([]fileExtract, len(jobs))
@@ -263,10 +261,8 @@ func (w *Workspace) scanStdlibLocked(ctx context.Context) error {
 	idxJobCh := make(chan indexedJob, workers*2)
 
 	var wg sync.WaitGroup
-	wg.Add(workers)
-	for i := 0; i < workers; i++ {
-		go func() {
-			defer wg.Done()
+	for range workers {
+		wg.Go(func() {
 			for item := range idxJobCh {
 				if ctx.Err() != nil {
 					return
@@ -283,7 +279,7 @@ func (w *Workspace) scanStdlibLocked(ctx context.Context) error {
 					consts: consts,
 				}
 			}
-		}()
+		})
 	}
 
 	for i, job := range jobs {
@@ -330,16 +326,16 @@ func (w *Workspace) scanStdlibLocked(ctx context.Context) error {
 	for _, fn := range funcMap {
 		allFuncs = append(allFuncs, fn)
 	}
-	sort.Slice(allFuncs, func(i, j int) bool {
-		return allFuncs[i].LowerName < allFuncs[j].LowerName
+	slices.SortFunc(allFuncs, func(a, b StdlibSymbol) int {
+		return cmp.Compare(a.LowerName, b.LowerName)
 	})
 
 	allConsts := make([]StdlibSymbol, 0, len(constMap))
 	for _, c := range constMap {
 		allConsts = append(allConsts, c)
 	}
-	sort.Slice(allConsts, func(i, j int) bool {
-		return allConsts[i].LowerName < allConsts[j].LowerName
+	slices.SortFunc(allConsts, func(a, b StdlibSymbol) int {
+		return cmp.Compare(a.LowerName, b.LowerName)
 	})
 
 	snap := &stdlibSnapshot{
@@ -437,9 +433,9 @@ func extractStdlibFileSymbols(doc *parser.Document, header string) (funcs []Stdl
 	// Build line -> inline trailing comment lookup for constants.
 	inlineCommentByLine := make(map[int]string, len(doc.Comments))
 	for _, c := range doc.Comments {
-		if c.Range.Start.Line == c.Range.End.Line && strings.HasPrefix(c.Text, ";") {
+		if rest, ok := strings.CutPrefix(c.Text, ";"); c.Range.Start.Line == c.Range.End.Line && ok {
 			if _, exists := inlineCommentByLine[c.Range.Start.Line]; !exists {
-				txt := strings.TrimSpace(strings.TrimPrefix(c.Text, ";"))
+				txt := strings.TrimSpace(rest)
 				if txt != "" {
 					inlineCommentByLine[c.Range.Start.Line] = txt
 				}
@@ -462,8 +458,7 @@ func extractStdlibFileSymbols(doc *parser.Document, header string) (funcs []Stdl
 		seenFunc[fn.LowerName] = struct{}{}
 
 		sig := formatStdlibFuncSignature(fn)
-		paramsCopy := make([]parser.ParamDecl, len(fn.Params))
-		copy(paramsCopy, fn.Params)
+		paramsCopy := slices.Clone(fn.Params)
 
 		funcs = append(funcs, StdlibSymbol{
 			Name:           fn.Name,
@@ -585,11 +580,11 @@ func extractConstValueExpr(src string, v parser.VarDecl) string {
 		return ""
 	}
 	seg := src[start:end]
-	eqIdx := strings.IndexByte(seg, '=')
-	if eqIdx < 0 {
+	_, after, ok := strings.Cut(seg, "=")
+	if !ok {
 		return ""
 	}
-	val := strings.TrimSpace(seg[eqIdx+1:])
+	val := strings.TrimSpace(after)
 	if val == "" {
 		return ""
 	}

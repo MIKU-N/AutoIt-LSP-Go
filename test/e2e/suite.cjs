@@ -2,13 +2,10 @@
 
 const assert = require('node:assert/strict');
 const path = require('node:path');
+const { setTimeout: sleep } = require('node:timers/promises');
 const vscode = require('vscode');
 
 const EXTENSION_ID = 'MIKU-N.autoit-lsp-go';
-
-function sleep(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms));
-}
 
 async function waitFor(description, checkFn, timeoutMs = 20000, intervalMs = 200) {
   const deadline = Date.now() + timeoutMs;
@@ -218,7 +215,7 @@ async function run() {
   // 2. Completion: MsgBox, _ArrayDisplay (+auto-include), $GUI_EVENT_CLOSE (+auto-include), and $g_mConfig. Map keys
   {
     // Blank indented line inside _DemoMain before `Return $iSib`
-    const blankCompPos = findPos(mainDoc, '    \n    Return $iSib'.replace(/\n/g, mainDoc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n'), 4);
+    const blankCompPos = findPos(mainDoc, '    \n    Return $iSib'.replaceAll('\n', mainDoc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n'), 4);
     const compList = await vscode.commands.executeCommand(
       'vscode.executeCompletionItemProvider',
       mainUri,
@@ -792,7 +789,7 @@ async function run() {
     ];
     for (const prop of expectedLaunchProps) {
       assert.ok(
-        Object.prototype.hasOwnProperty.call(launchProps, prop),
+        Object.hasOwn(launchProps, prop),
         `Expected autoit launch configuration attribute "${prop}"`,
       );
     }

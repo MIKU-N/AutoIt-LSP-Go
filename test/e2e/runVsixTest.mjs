@@ -2,7 +2,6 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import testElectron from '@vscode/test-electron';
 
 const {
@@ -11,9 +10,7 @@ const {
   runTests,
 } = testElectron;
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const repoRoot = path.resolve(__dirname, '..', '..');
+const repoRoot = path.resolve(import.meta.dirname, '..', '..');
 
 function parseVsixArg(argv) {
   for (let i = 0; i < argv.length; i += 1) {
@@ -50,7 +47,7 @@ function findDefaultVsix() {
 }
 
 function quoteForCmd(arg) {
-  return `"${String(arg).replace(/"/g, '""')}"`;
+  return `"${String(arg).replaceAll('"', '""')}"`;
 }
 
 function runVsCodeCli(cliPath, args) {
@@ -252,8 +249,8 @@ async function main() {
     console.log('[e2e-runner] Launching real VS Code to run E2E suite...');
     await runTests({
       vscodeExecutablePath,
-      extensionDevelopmentPath: path.join(__dirname, 'harness-ext'),
-      extensionTestsPath: path.join(__dirname, 'suite.cjs'),
+      extensionDevelopmentPath: path.join(import.meta.dirname, 'harness-ext'),
+      extensionTestsPath: path.join(import.meta.dirname, 'suite.cjs'),
       extensionTestsEnv: {
         AUTOIT_E2E_EXTENSIONS_DIR: extensionsDir,
         AUTOIT_E2E_WORKSPACE_DIR: workspaceDir,

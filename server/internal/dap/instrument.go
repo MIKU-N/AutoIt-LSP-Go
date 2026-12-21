@@ -4,9 +4,10 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -278,14 +279,11 @@ func (in *instrumenter) scanDirectives(pf *parsedFileInfo) {
 }
 
 func parseDirectiveBoolValue(lineText string) (bool, bool) {
-	eqIdx := strings.IndexByte(lineText, '=')
-	if eqIdx < 0 {
+	_, rest, ok := strings.Cut(lineText, "=")
+	if !ok {
 		return false, false
 	}
-	rest := lineText[eqIdx+1:]
-	if semi := strings.IndexByte(rest, ';'); semi >= 0 {
-		rest = rest[:semi]
-	}
+	rest, _, _ = strings.Cut(rest, ";")
 	v := strings.ToLower(strings.TrimSpace(rest))
 	switch v {
 	case "y", "yes", "true", "1":
@@ -991,8 +989,8 @@ func findTopLevelThen(stmt []lexer.Token) int {
 
 func popBlock(stack *[]blockState, kind string) {
 	s := *stack
-	for i := len(s) - 1; i >= 0; i-- {
-		if s[i].kind == kind {
+	for i, v := range slices.Backward(s) {
+		if v.kind == kind {
 			*stack = s[:i]
 			return
 		}
@@ -1001,8 +999,8 @@ func popBlock(stack *[]blockState, kind string) {
 
 func popStringBlock(stack *[]string, kind string) {
 	s := *stack
-	for i := len(s) - 1; i >= 0; i-- {
-		if s[i] == kind {
+	for i, v := range slices.Backward(s) {
+		if v == kind {
 			*stack = s[:i]
 			return
 		}
@@ -1197,7 +1195,7 @@ func readSourceFile(path string) (string, error) {
 func decodeUTF16(b []byte, order binary.ByteOrder) string {
 	n := len(b) / 2
 	u16 := make([]uint16, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		u16[i] = order.Uint16(b[i*2 : i*2+2])
 	}
 	return string(utf16.Decode(u16))
@@ -1216,10 +1214,5 @@ func (p *InstrumentPlan) sortedFileIDs() []int {
 	if p == nil || len(p.Files) == 0 {
 		return nil
 	}
-	ids := make([]int, 0, len(p.Files))
-	for id := range p.Files {
-		ids = append(ids, id)
-	}
-	sort.Ints(ids)
-	return ids
+	return slices.Sorted(maps.Keys(p.Files))
 }

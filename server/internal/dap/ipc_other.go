@@ -66,13 +66,11 @@ func startNetIPCServer(network, address, sockFile string, ln net.Listener) *netI
 		accepted: make(chan acceptResult, 8),
 		closed:   make(chan struct{}),
 	}
-	s.wg.Add(1)
-	go s.acceptLoop()
+	s.wg.Go(s.acceptLoop)
 	return s
 }
 
 func (s *netIPCServer) acceptLoop() {
-	defer s.wg.Done()
 	for {
 		c, err := s.ln.Accept()
 		if err != nil {

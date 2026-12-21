@@ -157,7 +157,7 @@ func TestConnConcurrentRequestsAndCancellation(t *testing.T) {
 	conn := NewConn(clientToServerR, serverToClientW, handler)
 	serveErrCh := make(chan error, 1)
 	go func() {
-		serveErrCh <- conn.Serve(context.Background())
+		serveErrCh <- conn.Serve(t.Context())
 		_ = serverToClientW.Close()
 	}()
 
@@ -279,7 +279,7 @@ func TestConnNotificationOrderingAndConcurrentNotify(t *testing.T) {
 	conn := NewConn(clientToServerR, serverToClientW, handler)
 	serveDone := make(chan error, 1)
 	go func() {
-		serveDone <- conn.Serve(context.Background())
+		serveDone <- conn.Serve(t.Context())
 		_ = serverToClientW.Close()
 	}()
 
@@ -298,20 +298,18 @@ func TestConnNotificationOrderingAndConcurrentNotify(t *testing.T) {
 
 	// Concurrently emit server->client notifications to exercise writeMu under -race.
 	var notifyWG sync.WaitGroup
-	for i := 0; i < 4; i++ {
-		notifyWG.Add(1)
-		go func() {
-			defer notifyWG.Done()
+	for range 4 {
+		notifyWG.Go(func() {
 			_ = conn.LogMessage(MessageTypeInfo, "hello")
 			_ = conn.PublishDiagnostics(PublishDiagnosticsParams{URI: "file:///a.au3"})
-		}()
+		})
 	}
 
 	clientReader := bufio.NewReader(serverToClientR)
 	seenHover := false
 	seenDiag := 0
 	seenLog := 0
-	for i := 0; i < 9; i++ {
+	for i := range 9 {
 		frame, err := ReadFrame(clientReader)
 		if err != nil {
 			t.Fatalf("ReadFrame %d: %v", i, err)
@@ -343,7 +341,7 @@ func TestConnNotificationOrderingAndConcurrentNotify(t *testing.T) {
 	}
 
 	// Exercise Shutdown cleanly.
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	_ = clientToServerW.Close()
 	if err := conn.Shutdown(ctx); err != nil {
@@ -372,7 +370,7 @@ func TestConnUnknownNotificationProducesNoResponse(t *testing.T) {
 	conn := NewConn(clientToServerR, serverToClientW, handler)
 	serveDone := make(chan error, 1)
 	go func() {
-		serveDone <- conn.Serve(context.Background())
+		serveDone <- conn.Serve(t.Context())
 		_ = serverToClientW.Close()
 	}()
 

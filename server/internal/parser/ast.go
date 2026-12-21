@@ -2,6 +2,7 @@ package parser
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 
 	"github.com/MIKU-N/AutoIt-LSP-Go/server/internal/lexer"
@@ -333,9 +334,9 @@ func (d *Document) CallContextAt(line, char int) (callee string, activeParam int
 	}
 
 	// Return the innermost open function call frame (skipping plain grouping parentheses).
-	for i := len(stack) - 1; i >= 0; i-- {
-		if stack[i].isCall {
-			return stack[i].callee, stack[i].commaCount, true
+	for _, s := range slices.Backward(stack) {
+		if s.isCall {
+			return s.callee, s.commaCount, true
 		}
 	}
 	return "", 0, false

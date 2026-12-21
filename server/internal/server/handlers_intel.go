@@ -1050,7 +1050,7 @@ func appendMapKeysMarkdown(b *strings.Builder, keys []string) {
 		limit = maxHoverMapKeys
 		truncated = true
 	}
-	for i := 0; i < limit; i++ {
+	for i := range limit {
 		if i > 0 {
 			b.WriteString(", ")
 		}
@@ -1059,7 +1059,7 @@ func appendMapKeysMarkdown(b *strings.Builder, keys []string) {
 		b.WriteByte('`')
 	}
 	if truncated {
-		b.WriteString(fmt.Sprintf(", ... (+%d more)", len(keys)-limit))
+		fmt.Fprintf(b, ", ... (+%d more)", len(keys)-limit)
 	}
 }
 

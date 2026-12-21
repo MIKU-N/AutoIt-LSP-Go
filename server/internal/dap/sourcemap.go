@@ -2,7 +2,7 @@ package dap
 
 import (
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -55,8 +55,7 @@ func (m *SourceMap) addFile(fileID int, origPath, shadowPath string, shadowToOri
 	if m == nil {
 		return
 	}
-	copied := make([]int, len(shadowToOrig))
-	copy(copied, shadowToOrig)
+	copied := slices.Clone(shadowToOrig)
 
 	entry := &shadowFileMap{
 		fileID:       fileID,
@@ -87,7 +86,7 @@ func (m *SourceMap) addFile(fileID int, origPath, shadowPath string, shadowToOri
 				lines = append(lines, ln)
 			}
 		}
-		sort.Ints(lines)
+		slices.Sort(lines)
 		m.execLines[fileID] = lines
 	}
 }
@@ -127,7 +126,7 @@ func (m *SourceMap) NearestExecutableLine(fileID int, requestedLine int) (int, b
 	if len(lines) == 0 {
 		return 0, false
 	}
-	idx := sort.SearchInts(lines, requestedLine)
+	idx, _ := slices.BinarySearch(lines, requestedLine)
 	if idx < len(lines) {
 		return lines[idx], true
 	}

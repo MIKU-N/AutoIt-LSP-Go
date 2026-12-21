@@ -29,11 +29,9 @@ func TestDetectAutoItInstallSafe(t *testing.T) {
 	var wg sync.WaitGroup
 	results := make([]AutoItInstall, 8)
 	for i := range results {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			results[idx] = DetectAutoItInstall()
-		}(i)
+		wg.Go(func() {
+			results[i] = DetectAutoItInstall()
+		})
 	}
 	wg.Wait()
 
@@ -477,7 +475,7 @@ func TestScanWorkspaceExclusionsMaxFilesCancelAndOverlay(t *testing.T) {
 		mainURI := PathToURI(goodMain)
 		ws.OpenDocument(mainURI, 1, "Func UnsavedOverlayMain()\nEndFunc\n")
 
-		if err := ws.ScanWorkspace(context.Background()); err != nil {
+		if err := ws.ScanWorkspace(t.Context()); err != nil {
 			t.Fatalf("ScanWorkspace failed: %v", err)
 		}
 
@@ -510,7 +508,7 @@ func TestScanWorkspaceExclusionsMaxFilesCancelAndOverlay(t *testing.T) {
 
 	t.Run("MaxFiles early stop", func(t *testing.T) {
 		root := t.TempDir()
-		for i := 0; i < 25; i++ {
+		for i := range 25 {
 			p := filepath.Join(root, fmt.Sprintf("f_%02d.au3", i))
 			mustWriteFile(t, p, fmt.Sprintf("Func Fn%02d()\nEndFunc\n", i))
 		}
@@ -519,7 +517,7 @@ func TestScanWorkspaceExclusionsMaxFilesCancelAndOverlay(t *testing.T) {
 			Roots:    []string{root},
 			MaxFiles: 7,
 		})
-		if err := ws.ScanWorkspace(context.Background()); err != nil {
+		if err := ws.ScanWorkspace(t.Context()); err != nil {
 			t.Fatalf("ScanWorkspace failed: %v", err)
 		}
 		if got := ws.DocumentCount(); got != 7 {
@@ -529,7 +527,7 @@ func TestScanWorkspaceExclusionsMaxFilesCancelAndOverlay(t *testing.T) {
 
 	t.Run("MaxFiles zero disables limit", func(t *testing.T) {
 		root := t.TempDir()
-		for i := 0; i < 10; i++ {
+		for i := range 10 {
 			p := filepath.Join(root, fmt.Sprintf("u_%02d.au3", i))
 			mustWriteFile(t, p, fmt.Sprintf("Func Unlimited%02d()\nEndFunc\n", i))
 		}
@@ -541,7 +539,7 @@ func TestScanWorkspaceExclusionsMaxFilesCancelAndOverlay(t *testing.T) {
 		if got := ws.Config().MaxFiles; got != 0 {
 			t.Fatalf("Config().MaxFiles = %d, want 0 (unlimited)", got)
 		}
-		if err := ws.ScanWorkspace(context.Background()); err != nil {
+		if err := ws.ScanWorkspace(t.Context()); err != nil {
 			t.Fatalf("ScanWorkspace failed: %v", err)
 		}
 		if got := ws.DocumentCount(); got != 10 {
@@ -553,7 +551,7 @@ func TestScanWorkspaceExclusionsMaxFilesCancelAndOverlay(t *testing.T) {
 		root := t.TempDir()
 		mustWriteFile(t, filepath.Join(root, "a.au3"), "Func A()\nEndFunc\n")
 
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 
 		ws := NewWorkspace(Config{Roots: []string{root}})
@@ -623,7 +621,7 @@ func TestInvertedIndicesMapKeysAndLazyExternalInclude(t *testing.T) {
 		IncludePaths: []string{extLibDir},
 		EntryPoints:  []string{mainPath},
 	})
-	if err := ws.ScanWorkspace(context.Background()); err != nil {
+	if err := ws.ScanWorkspace(t.Context()); err != nil {
 		t.Fatalf("ScanWorkspace failed: %v", err)
 	}
 
@@ -713,7 +711,7 @@ func TestInvertedIndicesMapKeysAndLazyExternalInclude(t *testing.T) {
 
 func TestWorkspaceConcurrentAccessRace(t *testing.T) {
 	root := t.TempDir()
-	for i := 0; i < 12; i++ {
+	for i := range 12 {
 		p := filepath.Join(root, fmt.Sprintf("mod_%d.au3", i))
 		mustWriteFile(t, p, fmt.Sprintf("Global $gVal%d = %d\nFunc _ModFunc%d()\n\tReturn $gVal%d\nEndFunc\n", i, i, i, i))
 	}
@@ -723,17 +721,14 @@ func TestWorkspaceConcurrentAccessRace(t *testing.T) {
 	openURI := PathToURI(openPath)
 
 	var wg sync.WaitGroup
-	wg.Add(4)
 
 	// Background scanner goroutine.
-	go func() {
-		defer wg.Done()
-		_ = ws.ScanWorkspace(context.Background())
-	}()
+	wg.Go(func() {
+		_ = ws.ScanWorkspace(t.Context())
+	})
 
 	// Editor mutation goroutine.
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		for v := 1; v <= 15; v++ {
 			ws.OpenDocument(openURI, v, fmt.Sprintf("Func _LiveEdit%d()\nEndFunc\n", v))
 			_, _ = ws.ApplyContentChanges(openURI, v+100, []protocol.TextDocumentContentChangeEvent{
@@ -741,13 +736,12 @@ func TestWorkspaceConcurrentAccessRace(t *testing.T) {
 			})
 		}
 		ws.CloseDocument(openURI)
-	}()
+	})
 
 	// Query goroutines.
-	for g := 0; g < 2; g++ {
-		go func() {
-			defer wg.Done()
-			for i := 0; i < 20; i++ {
+	for range 2 {
+		wg.Go(func() {
+			for range 20 {
 				_ = ws.FindFunctions("_modfunc1")
 				_ = ws.FindVariables("$gval1")
 				_ = ws.FindReferences("$gval1", parser.RefVariable)
@@ -755,7 +749,7 @@ func TestWorkspaceConcurrentAccessRace(t *testing.T) {
 				_, _ = ws.ScopedDocuments(openURI)
 				_ = ws.EffectiveIncludeDirs()
 			}
-		}()
+		})
 	}
 
 	wg.Wait()

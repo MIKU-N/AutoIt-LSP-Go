@@ -1,8 +1,9 @@
 package parser
 
 import (
+	"cmp"
 	"path"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -135,7 +136,7 @@ func (p *parserState) addError(msg string, r lexer.Range) {
 func (p *parserState) parseAll() {
 	tokens := p.doc.Tokens
 	stmtStart := 0
-	for i := 0; i < len(tokens); i++ {
+	for i := range tokens {
 		if tokens[i].Kind == lexer.TokenNewline || tokens[i].Kind == lexer.TokenEOF {
 			if stmtStart < i {
 				p.parseStatement(tokens[stmtStart:i])
@@ -146,13 +147,9 @@ func (p *parserState) parseAll() {
 
 	// Close any unclosed structures gracefully at EOF.
 	eofPos := p.eofPosition()
-	lastLine := p.doc.Lines.LineCount() - 1
-	if lastLine < 0 {
-		lastLine = 0
-	}
+	lastLine := max(p.doc.Lines.LineCount()-1, 0)
 
-	for i := len(p.blockStack) - 1; i >= 0; i-- {
-		blk := p.blockStack[i]
+	for _, blk := range slices.Backward(p.blockStack) {
 		p.addError("unclosed "+displayBlockName(blk.kind)+" block", blk.startPos)
 	}
 	p.blockStack = nil
@@ -172,17 +169,16 @@ func (p *parserState) parseAll() {
 		p.currentFunc = nil
 	}
 
-	for i := len(p.regionStack) - 1; i >= 0; i-- {
-		reg := p.regionStack[i]
+	for _, reg := range slices.Backward(p.regionStack) {
 		p.addError("unclosed #Region", reg.startPos)
 	}
 	p.regionStack = nil
 
-	sort.SliceStable(p.doc.FoldBlocks, func(i, j int) bool {
-		if p.doc.FoldBlocks[i].StartLine != p.doc.FoldBlocks[j].StartLine {
-			return p.doc.FoldBlocks[i].StartLine < p.doc.FoldBlocks[j].StartLine
-		}
-		return p.doc.FoldBlocks[i].EndLine < p.doc.FoldBlocks[j].EndLine
+	slices.SortStableFunc(p.doc.FoldBlocks, func(a, b FoldBlock) int {
+		return cmp.Or(
+			cmp.Compare(a.StartLine, b.StartLine),
+			cmp.Compare(a.EndLine, b.EndLine),
+		)
 	})
 }
 
@@ -382,8 +378,7 @@ func (p *parserState) parseDirective(stmt []lexer.Token) {
 
 	case "#autoit3wrapper_au3check_parameters":
 		lineText := p.doc.Lines.LineText(dir.Range.Start.Line)
-		if eqIdx := strings.IndexByte(lineText, '='); eqIdx >= 0 {
-			val := lineText[eqIdx+1:]
+		if _, val, ok := strings.Cut(lineText, "="); ok {
 			// Last directive wins, matching AutoIt3Wrapper/AU3Check behavior.
 			p.doc.AU3CheckParams = parseAU3CheckParams(val)
 		}
@@ -472,10 +467,7 @@ func (p *parserState) parseFuncDecl(stmt []lexer.Token, volatile bool, nameIdx i
 	// If a previous Func was never closed, close it gracefully before starting the new one.
 	if p.currentFunc != nil {
 		p.addError("unclosed Func block", p.currentFunc.SelectionRange)
-		prevEndLine := stmt[0].Range.Start.Line - 1
-		if prevEndLine < p.currentFunc.Range.Start.Line {
-			prevEndLine = p.currentFunc.Range.Start.Line
-		}
+		prevEndLine := max(stmt[0].Range.Start.Line-1, p.currentFunc.Range.Start.Line)
 		p.currentFunc.EndLine = prevEndLine
 		p.currentFunc.Range.End = lexer.Position{
 			Line:      prevEndLine,
@@ -623,8 +615,7 @@ func (p *parserState) parseEndFunc(stmt []lexer.Token) {
 }
 
 func (p *parserState) flushUnclosedBlocks() {
-	for i := len(p.blockStack) - 1; i >= 0; i-- {
-		blk := p.blockStack[i]
+	for _, blk := range slices.Backward(p.blockStack) {
 		p.addError("unclosed "+displayBlockName(blk.kind)+" block", blk.startPos)
 	}
 	p.blockStack = nil
@@ -656,10 +647,10 @@ func (p *parserState) extractDocComment(funcStartLine int) string {
 			break
 		}
 		text := cs[0].Text
-		if !strings.HasPrefix(text, ";") {
+		cleaned, ok := strings.CutPrefix(text, ";")
+		if !ok {
 			break
 		}
-		cleaned := strings.TrimPrefix(text, ";")
 		cleaned = strings.TrimPrefix(cleaned, " ")
 		rawLines = append(rawLines, cleaned)
 	}
@@ -668,9 +659,7 @@ func (p *parserState) extractDocComment(funcStartLine int) string {
 		return ""
 	}
 	// Reverse to restore top-to-bottom source order.
-	for i, j := 0, len(rawLines)-1; i < j; i, j = i+1, j-1 {
-		rawLines[i], rawLines[j] = rawLines[j], rawLines[i]
-	}
+	slices.Reverse(rawLines)
 	return strings.Join(rawLines, "\n")
 }
 
@@ -765,8 +754,7 @@ kwLoop:
 		// Empty brackets `$m[]` with no `= [...]` initializer denotes an AutoIt3 Map.
 		isMap := len(seg) == 3 && seg[1].Kind == lexer.TokenLBracket && seg[2].Kind == lexer.TokenRBracket
 
-		kwCopy := make([]string, len(keywords))
-		copy(kwCopy, keywords)
+		kwCopy := slices.Clone(keywords)
 
 		p.doc.Variables = append(p.doc.Variables, VarDecl{
 			Name:           varTok.Text,
@@ -926,8 +914,8 @@ func (p *parserState) pushBlock(kind string, r lexer.Range) {
 func (p *parserState) closeBlock(kind string, closeRange lexer.Range) {
 	// Search from top of blockStack for a matching opener.
 	matchIdx := -1
-	for i := len(p.blockStack) - 1; i >= 0; i-- {
-		if p.blockStack[i].kind == kind {
+	for i, v := range slices.Backward(p.blockStack) {
+		if v.kind == kind {
 			matchIdx = i
 			break
 		}

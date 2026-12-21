@@ -1,14 +1,16 @@
 package workspace
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 
@@ -137,7 +139,7 @@ func (w *Workspace) UpdateConfig(cfg Config) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if !stringSlicesEqual(w.cfg.IncludePaths, norm.IncludePaths) ||
+	if !slices.Equal(w.cfg.IncludePaths, norm.IncludePaths) ||
 		CanonicalPath(w.cfg.StdIncludeDir) != CanonicalPath(norm.StdIncludeDir) {
 		w.includeDirsVersion++
 	}
@@ -304,11 +306,7 @@ func (w *Workspace) OpenURIs() []protocol.DocumentURI {
 	if len(w.openDocs) == 0 {
 		return nil
 	}
-	keys := make([]string, 0, len(w.openDocs))
-	for k := range w.openDocs {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(w.openDocs))
 
 	out := make([]protocol.DocumentURI, 0, len(keys))
 	for _, k := range keys {
@@ -451,8 +449,7 @@ func (w *Workspace) EnsureIncludedIndexed(uri protocol.DocumentURI, maxDepth int
 		doc := rec.doc
 		resolvedVer := rec.resolvedAtVersion
 		hasUnresolved := rec.hasUnresolvedInc
-		targets := make([]resolvedTarget, len(rec.resolvedTargets))
-		copy(targets, rec.resolvedTargets)
+		targets := slices.Clone(rec.resolvedTargets)
 		w.mu.RUnlock()
 
 		// Re-resolve when IncludePaths changed or when a previously missing include may now exist.
@@ -529,10 +526,7 @@ func (w *Workspace) ScanWorkspace(ctx context.Context) error {
 		maxFiles = DefaultMaxFiles
 	}
 
-	workers := min(runtime.NumCPU(), 4)
-	if workers < 1 {
-		workers = 1
-	}
+	workers := max(min(runtime.NumCPU(), 4), 1)
 
 	scanCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -540,17 +534,15 @@ func (w *Workspace) ScanWorkspace(ctx context.Context) error {
 	pathsCh := make(chan string, workers*4)
 
 	var wg sync.WaitGroup
-	wg.Add(workers)
-	for i := 0; i < workers; i++ {
-		go func() {
-			defer wg.Done()
+	for range workers {
+		wg.Go(func() {
 			for p := range pathsCh {
 				if scanCtx.Err() != nil {
 					return
 				}
 				_, _ = w.IndexFile(p)
 			}
-		}()
+		})
 	}
 
 	seen := make(map[string]struct{})
@@ -699,11 +691,7 @@ func (w *Workspace) FindReferences(lowerName string, kind parser.RefKind) []RefE
 		return nil
 	}
 
-	uriKeys := make([]string, 0, len(byURI))
-	for uk := range byURI {
-		uriKeys = append(uriKeys, uk)
-	}
-	sort.Strings(uriKeys)
+	uriKeys := slices.Sorted(maps.Keys(byURI))
 
 	var out []RefEntry
 	for _, uk := range uriKeys {
@@ -760,21 +748,14 @@ func (w *Workspace) SearchWorkspaceSymbols(query string, limit int) []SymbolEntr
 	}
 	w.mu.RUnlock()
 
-	sort.Slice(matches, func(i, j int) bool {
-		a, b := matches[i], matches[j]
-		if a.score != b.score {
-			return a.score < b.score
-		}
-		if a.isVar != b.isVar {
-			return a.isVar < b.isVar
-		}
-		if a.entry.LowerName != b.entry.LowerName {
-			return a.entry.LowerName < b.entry.LowerName
-		}
-		if a.entry.URI != b.entry.URI {
-			return a.entry.URI < b.entry.URI
-		}
-		return a.entry.Range.Start.Line < b.entry.Range.Start.Line
+	slices.SortFunc(matches, func(a, b scoredSymbol) int {
+		return cmp.Or(
+			cmp.Compare(a.score, b.score),
+			cmp.Compare(a.isVar, b.isVar),
+			cmp.Compare(a.entry.LowerName, b.entry.LowerName),
+			cmp.Compare(a.entry.URI, b.entry.URI),
+			cmp.Compare(a.entry.Range.Start.Line, b.entry.Range.Start.Line),
+		)
 	})
 
 	if limit > 0 && len(matches) > limit {
@@ -837,18 +818,14 @@ func (w *Workspace) ScopedDocuments(uri protocol.DocumentURI) (downward []*parse
 		}
 		downKeys = append(downKeys, k)
 	}
-	sort.Strings(downKeys)
+	slices.Sort(downKeys)
 	for _, k := range downKeys {
 		if doc := w.getDocLocked(k); doc != nil {
 			downward = append(downward, doc)
 		}
 	}
 
-	sibKeys := make([]string, 0, len(sibSet))
-	for k := range sibSet {
-		sibKeys = append(sibKeys, k)
-	}
-	sort.Strings(sibKeys)
+	sibKeys := slices.Sorted(maps.Keys(sibSet))
 	for _, k := range sibKeys {
 		if doc := w.getDocLocked(k); doc != nil {
 			siblings = append(siblings, doc)
@@ -1325,11 +1302,7 @@ func collectSymbolEntries(byURI map[string][]SymbolEntry) []SymbolEntry {
 	if len(byURI) == 0 {
 		return nil
 	}
-	uriKeys := make([]string, 0, len(byURI))
-	for uk := range byURI {
-		uriKeys = append(uriKeys, uk)
-	}
-	sort.Strings(uriKeys)
+	uriKeys := slices.Sorted(maps.Keys(byURI))
 
 	var out []SymbolEntry
 	for _, uk := range uriKeys {
@@ -1356,12 +1329,7 @@ func sortedKeys(set map[string]struct{}) []string {
 	if len(set) == 0 {
 		return nil
 	}
-	out := make([]string, 0, len(set))
-	for k := range set {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
+	return slices.Sorted(maps.Keys(set))
 }
 
 func matchSymbolQuery(lowerQuery, lowerName string, isVar bool) (int, bool) {
@@ -1426,21 +1394,7 @@ func cloneStrings(src []string) []string {
 	if len(src) == 0 {
 		return nil
 	}
-	dst := make([]string, len(src))
-	copy(dst, src)
-	return dst
-}
-
-func stringSlicesEqual(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
+	return slices.Clone(src)
 }
 
 func normalizeDiskPath(p string) string {
@@ -1545,9 +1499,8 @@ func matchExcludeGlob(rawPattern, relSlash, baseName string, isDir bool) bool {
 		return true
 	}
 	// For directory checks, allow `foo/**` or `**/foo/**` to prune directory `foo` before descending.
-	if isDir && strings.HasSuffix(pat, "/**") {
-		trimmed := strings.TrimSuffix(pat, "/**")
-		if trimmed != "" && matchPathSegments(trimmed, target) {
+	if trimmed, ok := strings.CutSuffix(pat, "/**"); isDir && ok && trimmed != "" {
+		if matchPathSegments(trimmed, target) {
 			return true
 		}
 	}
@@ -1593,9 +1546,9 @@ func parseGitIgnore(content string) *gitIgnoreMatcher {
 		}
 
 		negated := false
-		if strings.HasPrefix(line, "!") {
+		if after, ok := strings.CutPrefix(line, "!"); ok {
 			negated = true
-			line = line[1:]
+			line = after
 		} else if strings.HasPrefix(line, `\#`) || strings.HasPrefix(line, `\!`) {
 			line = line[1:]
 		}
@@ -1615,9 +1568,9 @@ func parseGitIgnore(content string) *gitIgnoreMatcher {
 		}
 
 		anchored := false
-		if strings.HasPrefix(line, "/") {
+		if after, ok := strings.CutPrefix(line, "/"); ok {
 			anchored = true
-			line = strings.TrimPrefix(line, "/")
+			line = after
 		} else if strings.Contains(line, "/") {
 			anchored = true
 		}
@@ -1664,11 +1617,8 @@ func (m *gitIgnoreMatcher) matches(relSlash string, isDir bool) bool {
 			matched = matchWildcardSegment(r.pattern, base)
 		} else {
 			matched = matchPathSegments(r.pattern, target)
-			if !matched && isDir && strings.HasSuffix(r.pattern, "/**") {
-				trimmed := strings.TrimSuffix(r.pattern, "/**")
-				if trimmed != "" {
-					matched = matchPathSegments(trimmed, target)
-				}
+			if trimmed, ok := strings.CutSuffix(r.pattern, "/**"); !matched && isDir && ok && trimmed != "" {
+				matched = matchPathSegments(trimmed, target)
 			}
 		}
 		if matched {

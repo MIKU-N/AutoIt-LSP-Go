@@ -4,6 +4,29 @@
 
 All notable changes to **AutoIt LSP (Go)** will be documented in this file.
 
+## [0.2.1] - 2026-12-21
+
+### Added
+- **README Runtime & Toolchain Badges (`README.md`, `README.zh-CN.md`)**: Added Go `1.27` and Node.js `26 LTS` shields.io badges alongside the existing Release, CI, VS Code, and License badges in both English and Simplified Chinese READMEs.
+
+### Changed
+- **Upgraded Runtime & Dev Dependencies and Toolchains to Latest Stable Releases (with ~1-Year VS Code Compatibility)**:
+  - **VS Code Engine**: Updated `engines.vscode` in `package.json` and `test/e2e/harness-ext/package.json` from `^1.90.0` to `^1.107.0` (targeting ~1-year backward compatibility with the December 2025 VS Code release while satisfying `vscode-languageclient@12.0.0`, paired with tilde-pinned `@types/vscode@~1.107.0` to prevent semver drift and satisfy `@vscode/vsce` validation).
+  - **Runtime npm dependencies**: Upgraded `iconv-lite` (`^0.6.3` → `^0.7.3`) and `vscode-languageclient` (`^9.0.1` → `^12.0.0`, updating `client/src/extension.ts` to use `vscode.LogOutputChannel` via `createOutputChannel(..., { log: true })`).
+  - **Dev npm dependencies**: Upgraded `@types/node` (`^26.0.0` → `^26.6.12`), `@types/vscode` (`^1.90.0` → `~1.107.0`), `@vscode/test-electron` (`^2.4.1` → `^4.0.0`, requiring Node.js `>=24.5`), `@vscode/vsce` (`^3.2.1` → `^4.1.1`), `esbuild` (`^0.25.0` → `^0.28.2`), and `typescript` (`^5.7.0` → `^7.1.2`, updating `tsconfig.json` to `module: "NodeNext"`, `moduleResolution: "NodeNext"`, and `types: ["node"]`).
+  - **Go toolchain, Go modules & Node.js CI runtime**: Verified Go `1.27` (`server/go.mod` & CI `go-version: '1.27'`, latest stable `go1.27.5`), `golang.org/x/sys` `v0.51.0`, and Node.js `26 LTS` (`v26.15.1`) are on their latest stable releases with zero pre-release versions.
+- **Upgraded GitHub Actions Workflows to Latest Stable Releases**:
+  - Upgraded all workflows (`.github/workflows/build-vsix.yml`, `.github/workflows/build-server-windows.yml`, `.github/workflows/build-server-linux.yml`, and `.github/workflows/build-server-macos.yml`) to Node 24-based stable Actions: `actions/checkout` (`@v4` → `@v7`), `actions/setup-go` (`@v5` → `@v7`), `actions/setup-node` (`@v4` → `@v7`), `actions/upload-artifact` (`@v4` → `@v7`), `actions/download-artifact` (`@v4` → `@v8`), and `softprops/action-gh-release` (`@v2` → `@v3`).
+- **Go 1.27 & TypeScript 7.1 / Node 22+ Codebase Modernization**:
+  - **Go 1.27 (`server/**`, `go fix` clean on Linux & Windows)**: Modernized 31 Go source and test files to idiomatic Go 1.27 — adopting `errors.AsType[T]` (removing all `errors.As` calls), `sync.WaitGroup.Go`, Go 1.27 promoted embedded struct literals (`embedlit`), Go 1.26 `new(expr)`, standard `slices`/`maps`/`cmp` helpers (`slices.SortFunc`, `slices.SortStableFunc`, `slices.BinarySearch`, `slices.Backward`, `slices.Sorted(maps.Keys(...))`, `slices.Equal`/`Clone`/`Reverse`/`ContainsFunc`), `strings.SplitSeq`/`Cut`/`CutPrefix`/`CutSuffix`, built-in `min`/`max`, `for range N`, `t.Context()`, `errors.Is(err, fs.ErrNotExist)` (replacing `os.IsNotExist`), and `windows.CREATE_NO_WINDOW`.
+  - **TypeScript 7.1 / Node 22+ (`client/`, `scripts/`, `test/`, `.github/`, `tsconfig.json`, `esbuild.config.mjs`)**: Migrated all Node built-in imports to `node:*` protocol specifiers (`node:fs/promises` in `client/src/formatter.ts`); updated `tsconfig.json` to `target`/`lib: "ES2024"` (removing deprecated `esModuleInterop`) and `esbuild.config.mjs` to `target: "node22"` (matching VS Code `^1.107.0`'s bundled Electron Extension Host while CI and dev scripts run on Node.js `26 LTS` / `24.5+`); switched `client/src/extension.ts` `LogOutputChannel` calls to structured `.info()`/`.warn()`/`.error()`; replaced deprecated `Buffer.prototype.slice` with `Buffer.subarray` in CI smoke tests; and adopted `Object.hasOwn`, `node:timers/promises`, `import.meta.dirname`, and `.replaceAll(...)`.
+
+### Fixed
+- **Release Notes Annotated-Tag Recovery & Bilingual Changelog Links (`.github/workflows/build-vsix.yml`)**:
+  - Fixed the `release` job's `Generate release notes body with inline VSIX SHA-256` step to restore the real annotated tag object (`git fetch --no-tags --force origin "+${TAG_REF}:${TAG_REF}"`) whenever `actions/checkout` overwrites local `refs/tags/<tag>` with a lightweight commit reference (verifying `${TAG_REF}^{commit} == ${GITHUB_SHA}`, stripping PGP/SSH signatures, and falling back to `gh api` with `GH_TOKEN` if `origin` is unavailable), so future GitHub Releases reliably use concise bilingual annotated-tag highlights instead of falling back to the full `CHANGELOG.md` dump.
+  - Automatically appends direct links to `CHANGELOG.md (English)` and `CHANGELOG.zh-CN.md (简体中文)` before `## Release Assets` (unless already linked), while keeping the `CHANGELOG.md` section fallback for lightweight or single-line tags.
+- **LSP Server Fallback Version (`server/internal/server/server.go`)**: Updated the empty-`opts.Version` fallback version string from `"0.1.0"` to `"0.2.1"`.
+
 ## [0.2.0] - 2026-12-21
 
 ### Added

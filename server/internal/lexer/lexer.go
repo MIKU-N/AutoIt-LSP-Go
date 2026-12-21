@@ -1,6 +1,7 @@
 package lexer
 
 import (
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -233,7 +234,7 @@ func (s *scanner) scanAll() {
 					}
 					if isEnd {
 						start := s.pos()
-						for i := 0; i < kwLen; i++ {
+						for range kwLen {
 							s.advanceASCII()
 						}
 						end := s.pos()
@@ -381,8 +382,7 @@ func (s *scanner) scanBlockComment() {
 
 	// Reached EOF with unclosed #cs block(s).
 	eofPos := s.pos()
-	for i := len(stack) - 1; i >= 0; i-- {
-		openPos := stack[i]
+	for _, openPos := range slices.Backward(stack) {
 		r := Range{Start: openPos, End: eofPos}
 		s.addError("unclosed #cs/#comments-start comment block", r)
 		s.commentBlocks = append(s.commentBlocks, CommentBlock{

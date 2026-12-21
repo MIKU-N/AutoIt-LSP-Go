@@ -1,7 +1,6 @@
 package workspace
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -77,16 +76,14 @@ func TestStdlibIndexExtractionHeaderPreferenceAndConcurrency(t *testing.T) {
 
 	// EnsureStdlibIndexed must populate cleanly and be safe for concurrent callers.
 	var wg sync.WaitGroup
-	for i := 0; i < 6; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 6 {
+		wg.Go(func() {
 			ws.EnsureStdlibIndexed()
 			_, _ = ws.StdlibConstant("$gui_event_close")
 			_, _ = ws.StdlibFunction("_arraycustomtest")
 			_ = ws.AllStdlibConstants()
 			_ = ws.AllStdlibFunctions()
-		}()
+		})
 	}
 	wg.Wait()
 
@@ -168,7 +165,7 @@ func TestStdlibIndexExtractionHeaderPreferenceAndConcurrency(t *testing.T) {
 
 	// 8. Updating StdIncludeDir to empty and re-scanning clears the stdlib index cleanly.
 	ws.UpdateConfig(Config{StdIncludeDir: ""})
-	if err := ws.ScanStdlib(context.Background()); err != nil {
+	if err := ws.ScanStdlib(t.Context()); err != nil {
 		t.Fatalf("ScanStdlib(empty) error: %v", err)
 	}
 	if fnCnt, cCnt := ws.StdlibCounts(); fnCnt != 0 || cCnt != 0 {

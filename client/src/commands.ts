@@ -1,5 +1,5 @@
-import * as os from 'os';
-import * as path from 'path';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { isAnyAbsolutePath, isExistingFile } from './config';
 import type { ResolvedAutoItConfig } from './config';
@@ -120,7 +120,7 @@ function resolveIncludeTarget(
   }
 
   const normalizedTarget =
-    process.platform === 'win32' ? trimmed : trimmed.replace(/\\/g, path.sep);
+    process.platform === 'win32' ? trimmed : trimmed.replaceAll('\\', path.sep);
 
   if (isAnyAbsolutePath(normalizedTarget) && isExistingFile(normalizedTarget)) {
     return normalizedTarget;

@@ -8,13 +8,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -75,6 +76,7 @@ func (e *ExitCodeError) ExitCode() int {
 }
 
 type exitCoder interface {
+	error
 	ExitCode() int
 }
 
@@ -132,11 +134,7 @@ func (r *Result) SortedFiles() []FileDiagnostics {
 	if r == nil || len(r.ByFile) == 0 {
 		return nil
 	}
-	keys := make([]string, 0, len(r.ByFile))
-	for k := range r.ByFile {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(r.ByFile))
 	out := make([]FileDiagnostics, 0, len(keys))
 	for _, k := range keys {
 		out = append(out, FileDiagnostics{
@@ -328,8 +326,7 @@ func (r *Runner) Check(ctx context.Context, req CheckRequest) (*Result, error) {
 	byFile := ParseOutput(decoded, primaryKey, tempPath, lookup)
 
 	if execErr != nil {
-		var ec exitCoder
-		if errors.As(execErr, &ec) {
+		if ec, ok := errors.AsType[exitCoder](execErr); ok {
 			code := ec.ExitCode()
 			switch code {
 			case 0, 1, 2:
@@ -487,8 +484,8 @@ func ParseOutput(
 		return d
 	}
 
-	lines := strings.Split(output, "\n")
-	for _, rawLine := range lines {
+	lines := strings.SplitSeq(output, "\n")
+	for rawLine := range lines {
 		line := strings.TrimRight(rawLine, "\r")
 		if len(line) == 0 || line[0] != '"' {
 			continue
@@ -506,14 +503,8 @@ func ParseOutput(
 			continue
 		}
 
-		line0 := line1 - 1
-		if line0 < 0 {
-			line0 = 0
-		}
-		col0 := col1 - 1
-		if col0 < 0 {
-			col0 = 0
-		}
+		line0 := max(line1-1, 0)
+		col0 := max(col1-1, 0)
 
 		severity := protocol.SeverityError
 		if strings.EqualFold(m[4], "warning") {
@@ -757,7 +748,7 @@ func (t *OwnerTracker) ClearOwner(ownerKey string) []string {
 			toClear = append(toClear, filePath)
 		}
 	}
-	sort.Strings(toClear)
+	slices.Sort(toClear)
 	return toClear
 }
 
@@ -816,7 +807,7 @@ func (t *OwnerTracker) ClearAll() []string {
 	t.byFile = make(map[string]map[string][]protocol.Diagnostic)
 	t.displayPath = make(map[string]string)
 
-	sort.Strings(toClear)
+	slices.Sort(toClear)
 	return toClear
 }
 
@@ -834,11 +825,7 @@ func (t *OwnerTracker) mergedDiagnosticsLocked(fileCanon string) []protocol.Diag
 		return []protocol.Diagnostic{}
 	}
 
-	owners := make([]string, 0, len(ownersForFile))
-	for o := range ownersForFile {
-		owners = append(owners, o)
-	}
-	sort.Strings(owners)
+	owners := slices.Sorted(maps.Keys(ownersForFile))
 
 	type diagDedupKey struct {
 		startLine int
@@ -877,9 +864,7 @@ func cloneDiagnostics(in []protocol.Diagnostic) []protocol.Diagnostic {
 	if len(in) == 0 {
 		return []protocol.Diagnostic{}
 	}
-	out := make([]protocol.Diagnostic, len(in))
-	copy(out, in)
-	return out
+	return slices.Clone(in)
 }
 
 // ParseAU3CheckFlags sanitizes and validates AU3Check command-line parameters using a
@@ -963,9 +948,7 @@ func isAU3CheckDisabled(doc *parser.Document, source string) bool {
 	}
 
 	// Strip trailing inline AutoIt comment (`;...`).
-	if idx := strings.IndexByte(rawVal, ';'); idx >= 0 {
-		rawVal = rawVal[:idx]
-	}
+	rawVal, _, _ = strings.Cut(rawVal, ";")
 	val := strings.ToLower(strings.TrimSpace(rawVal))
 	switch val {
 	case "n", "no", "0", "false":
@@ -983,8 +966,8 @@ func lastDirectiveValueFromDoc(doc *parser.Document, lowerDirective string) (str
 			continue
 		}
 		lineText := doc.Lines.LineText(tok.Range.Start.Line)
-		if eqIdx := strings.IndexByte(lineText, '='); eqIdx >= 0 {
-			val = lineText[eqIdx+1:]
+		if _, after, ok := strings.Cut(lineText, "="); ok {
+			val = after
 			found = true
 		}
 	}
@@ -998,8 +981,8 @@ func lastDirectiveValueFromSource(source, lowerDirective string) (string, bool) 
 	found := false
 	blockDepth := 0
 
-	lines := strings.Split(source, "\n")
-	for _, rawLine := range lines {
+	lines := strings.SplitSeq(source, "\n")
+	for rawLine := range lines {
 		line := strings.TrimSpace(strings.TrimRight(rawLine, "\r"))
 		if line == "" || line[0] == ';' {
 			continue
@@ -1035,8 +1018,8 @@ func lastDirectiveValueFromSource(source, lowerDirective string) (string, bool) 
 
 		if dir == lowerDirective {
 			rest := line[end:]
-			if eqIdx := strings.IndexByte(rest, '='); eqIdx >= 0 {
-				val = rest[eqIdx+1:]
+			if _, after, ok := strings.Cut(rest, "="); ok {
+				val = after
 				found = true
 			}
 		}
@@ -1296,7 +1279,7 @@ func hasURIScheme(s string) bool {
 		// idx <= 1 catches Windows drive letters like "C:\...".
 		return false
 	}
-	for i := 0; i < idx; i++ {
+	for i := range idx {
 		c := s[i]
 		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 		isDigit := c >= '0' && c <= '9'
@@ -1448,8 +1431,8 @@ func parseCodePage(codePage string) (cp uint32, isAuto bool, ok bool) {
 
 	numStr := s
 	for _, prefix := range []string{"windows-", "windows", "win-", "win", "cp", "ibm"} {
-		if strings.HasPrefix(numStr, prefix) {
-			numStr = strings.TrimPrefix(numStr, prefix)
+		if after, found := strings.CutPrefix(numStr, prefix); found {
+			numStr = after
 			break
 		}
 	}

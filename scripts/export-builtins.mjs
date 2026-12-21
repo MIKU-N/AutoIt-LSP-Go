@@ -14,9 +14,7 @@ import zlib from 'node:zlib';
 import { registerHooks } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const REPO_ROOT = path.resolve(__dirname, '..');
+const REPO_ROOT = path.resolve(import.meta.dirname, '..');
 
 function parseArgs(argv) {
   let sourceDir = '/opt/AutoIt-VSCode/src';
@@ -69,7 +67,7 @@ function normalizeDetail(detail) {
 function normalizeDoc(doc) {
   if (!doc) return '';
   let text = typeof doc === 'string' ? doc : typeof doc.value === 'string' ? doc.value : String(doc);
-  text = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+  text = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n').trim();
   for (const [bad, good] of INCLUDE_FIXUPS.entries()) {
     if (text.includes(bad)) {
       text = text.replaceAll(bad, good);

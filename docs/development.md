@@ -11,7 +11,8 @@ This guide explains how to build **AutoIt LSP (Go)** from source, run Go unit te
 ## 1. Prerequisites
 
 - **Go**: `1.27+` (see `server/go.mod`)
-- **Node.js**: `24+` or `26 LTS` (CI runs Node.js `26`) with bundled `npm`
+- **Node.js**: `24.5+` or `26 LTS` (`@vscode/test-electron@4` requires `>=24.5`; CI runs Node.js `26 LTS`) with bundled `npm`
+- **Visual Studio Code**: `1.107.0+` (matches `engines.vscode: "^1.107.0"` in `package.json`)
 - **Windows environment (optional, for live integration & E2E)**: Required if you want to test `AU3Check.exe`, Run/Compile/Tidy commands, interactive debugging, or the Windows VSIX E2E test suite against a local AutoIt3 installation (with optional SciTE4AutoIt3)
 
 ---
@@ -95,7 +96,7 @@ mkdir -p bin
 cd server
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build \
   -trimpath \
-  -ldflags="-s -w -X main.version=0.2.0" \
+  -ldflags="-s -w -X main.version=0.2.1" \
   -o ../bin/autoit-lsp.exe \
   ./cmd/autoit-lsp
 ```
@@ -116,7 +117,7 @@ The `autoit-lsp` binary accepts the following flags:
 
 | Flag | Description |
 | :--- | :--- |
-| `--version` | Prints the server version (e.g., `autoit-lsp 0.2.0`) and exits |
+| `--version` | Prints the server version (e.g., `autoit-lsp 0.2.1`) and exits |
 | `--stdio` | Explicitly runs in LSP mode over stdio (default mode) |
 | `--dap` | Runs as a Debug Adapter Protocol (DAP 1.x) interactive debugger over stdio (can be combined with `--log-file`) |
 | `--log-file <path>` | Appends server logs to the given file (defaults to `stderr`, captured by VS Code's `AutoIt LSP (Go)` output channel in LSP mode) |
@@ -134,7 +135,7 @@ npm ci
 # TypeScript typecheck (tsc --noEmit)
 npm run typecheck
 
-# Bundle dist/extension.js with esbuild
+# Bundle dist/extension.js with esbuild (target: node22)
 npm run build
 
 # Typecheck + bundle in one step
@@ -143,6 +144,8 @@ npm run check
 # Watch source files and rebuild on change
 npm run watch
 ```
+
+> **Bundle target (`node22` / `ES2024`) vs. CI/dev Node.js (`26 LTS` / `24.5+`)**: `esbuild.config.mjs` intentionally bundles `dist/extension.js` with `target: 'node22'` (paired with `tsconfig.json` `ES2024`) to match VS Code `^1.107.0`'s bundled Electron Extension Host (Node.js `22.21.1` in VS Code `1.107.0` through Node.js `24.22.3` in VS Code `1.151.x`), while CI and the local dev/test toolchain run on Node.js `26 LTS` (`24.5+`).
 
 > When debugging the extension inside VS Code, ensure `bin/autoit-lsp` (or `bin/autoit-lsp.exe`) is built and run `npm run build` / `npm run watch`, then press `F5` to launch an Extension Development Host.
 
@@ -158,7 +161,7 @@ npx @vscode/vsce ls
 
 # Build the client and package the .vsix
 npm run build
-npx @vscode/vsce package --out autoit-lsp-go-0.2.0.vsix
+npx @vscode/vsce package --out autoit-lsp-go-0.2.1.vsix
 ```
 
 > You can also run `npm run package` (equivalent to `npm run build && vsce package`).
@@ -170,7 +173,7 @@ Verification checklist:
 Local install test:
 
 ```bash
-code --install-extension autoit-lsp-go-0.2.0.vsix --force
+code --install-extension autoit-lsp-go-0.2.1.vsix --force
 ```
 
 ---
@@ -196,10 +199,10 @@ The repository includes a real VS Code E2E suite powered by `@vscode/test-electr
 
 ```bash
 # Run against a specific VSIX path
-npm run test:e2e:vsix -- --vsix ./autoit-lsp-go-0.2.0.vsix
+npm run test:e2e:vsix -- --vsix ./autoit-lsp-go-0.2.1.vsix
 
 # Or via environment variable (auto-discovers autoit-lsp-go-*.vsix in repo root or vsix-artifact/ if omitted)
-VSIX_PATH=./autoit-lsp-go-0.2.0.vsix npm run test:e2e:vsix
+VSIX_PATH=./autoit-lsp-go-0.2.1.vsix npm run test:e2e:vsix
 ```
 
 > **Note**: Because the packaged VSIX ships Windows `autoit-lsp.exe`, run this suite on Windows. On headless Linux, run under `xvfb-run` with a matching Linux binary.
@@ -287,7 +290,7 @@ Release automation is split between a **primary VSIX workflow** that publishes t
 
 ### 9.1 Primary VSIX Workflow (`.github/workflows/build-vsix.yml`)
 
-`Build and Package VSIX` runs automatically on pushes to `main`, `v*` tags, pull requests, and manual `workflow_dispatch` triggers. It focuses strictly on the VS Code extension (`.vsix`) and never blocks Release publication on standalone server binaries:
+`Build and Package VSIX` runs automatically on pushes to `main`, `v*` tags, pull requests, and manual `workflow_dispatch` triggers (using Go `1.27`, Node.js `26 LTS`, `actions/checkout@v7`, `actions/setup-go@v7`, `actions/setup-node@v7`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`, and `softprops/action-gh-release@v3`). It focuses strictly on the VS Code extension (`.vsix`) and never blocks Release publication on standalone server binaries:
 
 1. **`test` (`ubuntu-latest` + `windows-latest` matrix)**:
    - Runs `cd server && go vet ./... && go test -race -v ./...`.
@@ -300,14 +303,14 @@ Release automation is split between a **primary VSIX workflow** that publishes t
    - Downloads and unpacks the `.vsix`, running three binary smoke tests against `autoit-lsp.exe`: `--version`, `--stdio` LSP JSON-RPC handshake (`initialize` → `shutdown` → `exit`), and `--dap` DAP `Content-Length` handshake (`initialize` checking `success: true`, `supportsConditionalBreakpoints: true`, and the `initialized` event, followed by clean `disconnect`).
    - Runs `npm run test:e2e:vsix -- --vsix "${VSIX_PATH}"` executing all **14** real VS Code E2E tests.
 4. **`release` (`refs/tags/v*` only, `permissions: contents: write, actions: write`)**:
-   - As soon as `package` and `e2e-windows-vsix` pass, checks out the repository (`fetch-depth: 0`), downloads `autoit-lsp-go-vsix` into `release-artifacts/`, and composes `release-body.md` from the annotated tag message (falling back to the matching `## [${VERSION}]` section in `CHANGELOG.md` when the tag lacks multi-line notes) plus a **Release Assets** table.
+   - As soon as `package` and `e2e-windows-vsix` pass, checks out the repository (`fetch-depth: 0`), downloads `autoit-lsp-go-vsix` into `release-artifacts/`, restores the real annotated tag object via `git fetch --no-tags --force origin "+refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"` whenever `actions/checkout` overwrites the local tag ref with a lightweight commit ref (verifying it resolves to `GITHUB_SHA`, stripping PGP/SSH signatures, and falling back to `gh api` with `GH_TOKEN` if `origin` is unavailable), and composes `release-body.md` from the annotated tag's concise bilingual highlights (falling back to the matching `## [${VERSION}]` section in `CHANGELOG.md` only for lightweight or single-line tags). It then automatically appends direct links to `CHANGELOG.md (English)` and `CHANGELOG.zh-CN.md (简体中文)` (unless already linked) followed by a **Release Assets** table.
    - Runs `node .github/scripts/update-release-checksums.mjs --file release-body.md --init-markers --platform vsix --asset <vsix>` to append `## Checksums (SHA-256)` with the VSIX SHA-256 table and pre-seeded empty marker blocks for `windows`, `linux`, and `macos`.
-   - Immediately publishes the GitHub Release via `softprops/action-gh-release@v2` attaching `autoit-lsp-go-${VERSION}.vsix`, `release-body.md`, and auto-generated release notes.
+   - Immediately publishes the GitHub Release via `softprops/action-gh-release@v3` attaching `autoit-lsp-go-${VERSION}.vsix`, `release-body.md`, and auto-generated release notes.
    - Immediately dispatches all 3 per-platform standalone server workflows via `gh workflow run <workflow> --repo "${GITHUB_REPOSITORY}" --ref "${TAG}" -f "tag=${TAG}"` using the built-in `GITHUB_TOKEN` (zero custom PATs, zero polling, guaranteed post-Release execution, with up to 3 dispatch attempts per workflow).
 
 ### 9.2 Per-Platform Standalone Server Workflows (`workflow_dispatch`)
 
-Each target OS has its own isolated workflow on `ubuntu-latest` (`permissions: contents: write`, per-platform `concurrency` group without `cancel-in-progress`), producing bare executables directly without archive wrapping:
+Each target OS has its own isolated workflow on `ubuntu-latest` (`permissions: contents: write`, per-platform `concurrency` group without `cancel-in-progress`, using Go `1.27`, `actions/checkout@v7`, `actions/setup-go@v7`, and `actions/upload-artifact@v7`), producing bare executables directly without archive wrapping:
 
 | Workflow | Bare Executables | Verification | Workflow Artifact |
 | :--- | :--- | :--- | :--- |

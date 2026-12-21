@@ -6,6 +6,6 @@
   "publisher": "miku-n-e2e",
   "private": true,
   "engines": {
-    "vscode": "^1.90.0"
+    "vscode": "^1.107.0"
   }
 }

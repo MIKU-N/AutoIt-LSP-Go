@@ -4,6 +4,29 @@
 
 本文件记录 **AutoIt LSP (Go)** 的所有重要变更。
 
+## [0.2.1] - 2026-12-21
+
+### 新增
+- **README 运行时与工具链版本徽章（`README.md`、`README.zh-CN.md`）**：在中英双语 README 顶部紧邻现有 Release、CI、VS Code 与许可证徽章处，新增 Go `1.27` 与 Node.js `26 LTS` shields.io 版本徽章。
+
+### 变更
+- **运行时/开发依赖与工具链升级至最新稳定版（VS Code 保持约 1 年向后兼容）**：
+  - **VS Code 引擎**：将 `package.json` 与 `test/e2e/harness-ext/package.json` 中的 `engines.vscode` 从 `^1.90.0` 更新至 `^1.107.0`（以 2025 年 12 月发布的 VS Code 稳定版为下限，兼顾约 1 年向后兼容性与 `vscode-languageclient@12.0.0` 要求，并搭配 `~` 锁定的 `@types/vscode@~1.107.0` 避免 semver 漂移并通过 `@vscode/vsce` 校验）。
+  - **npm 运行时依赖**：升级 `iconv-lite`（`^0.6.3` → `^0.7.3`）与 `vscode-languageclient`（`^9.0.1` → `^12.0.0`，并在 `client/src/extension.ts` 中适配为 `createOutputChannel(..., { log: true })` 返回的 `vscode.LogOutputChannel`）。
+  - **npm 开发依赖**：升级 `@types/node`（`^26.0.0` → `^26.6.12`）、`@types/vscode`（`^1.90.0` → `~1.107.0`）、`@vscode/test-electron`（`^2.4.1` → `^4.0.0`，需 Node.js `>=24.5`）、`@vscode/vsce`（`^3.2.1` → `^4.1.1`）、`esbuild`（`^0.25.0` → `^0.28.2`）以及 `typescript`（`^5.7.0` → `^7.1.2`，同步将 `tsconfig.json` 更新为 `module: "NodeNext"`、`moduleResolution: "NodeNext"` 与 `types: ["node"]`）。
+  - **Go 工具链、Go 模块与 Node.js CI 运行时**：审计确认 Go `1.27`（`server/go.mod` 与 CI `go-version: '1.27'`，最新稳定版 `go1.27.5`）、`golang.org/x/sys` `v0.51.0` 及 Node.js `26 LTS`（`v26.15.1`）均处于最新稳定发布版本，零预览版依赖。
+- **GitHub Actions 工作流升级至最新稳定版**：
+  - 将全部 4 个工作流（`.github/workflows/build-vsix.yml`、`.github/workflows/build-server-windows.yml`、`.github/workflows/build-server-linux.yml` 与 `.github/workflows/build-server-macos.yml`）升级至基于 Node 24 运行时的最新稳定 Action：`actions/checkout`（`@v4` → `@v7`）、`actions/setup-go`（`@v5` → `@v7`）、`actions/setup-node`（`@v4` → `@v7`）、`actions/upload-artifact`（`@v4` → `@v7`）、`actions/download-artifact`（`@v4` → `@v8`）以及 `softprops/action-gh-release`（`@v2` → `@v3`）。
+- **Go 1.27 与 TypeScript 7.1 / Node 22+ 代码库现代化**：
+  - **Go 1.27（`server/**`，Linux 与 Windows 双平台 `go fix` 零差异）**：对 31 个 Go 源码与测试文件完成 Go 1.27 现代化重构——采用 `errors.AsType[T]`（全面替代 `errors.As`）、`sync.WaitGroup.Go`、Go 1.27 嵌入结构体提升字段字面量（`embedlit`）、Go 1.26 `new(expr)`、标准库 `slices`/`maps`/`cmp` 工具函数（`slices.SortFunc`、`slices.SortStableFunc`、`slices.BinarySearch`、`slices.Backward`、`slices.Sorted(maps.Keys(...))`、`slices.Equal`/`Clone`/`Reverse`/`ContainsFunc`）、`strings.SplitSeq`/`Cut`/`CutPrefix`/`CutSuffix`、内置 `min`/`max`、`for range N`、`t.Context()`、`errors.Is(err, fs.ErrNotExist)`（替代 `os.IsNotExist`）以及 `windows.CREATE_NO_WINDOW`。
+  - **TypeScript 7.1 / Node 22+（`client/`、`scripts/`、`test/`、`.github/`、`tsconfig.json`、`esbuild.config.mjs`）**：将所有 Node 内置模块导入迁移至 `node:*` 协议前缀（`client/src/formatter.ts` 改用 `node:fs/promises`）；将 `tsconfig.json` 更新为 `target`/`lib: "ES2024"`（移除已弃用的 `esModuleInterop`）并将 `esbuild.config.mjs` 打包目标更新为 `target: "node22"`（匹配 VS Code `^1.107.0` 内置 Electron 扩展宿主，而 CI 与开发脚本运行在 Node.js `26 LTS` / `24.5+` 上）；将 `client/src/extension.ts` 中的 `LogOutputChannel` 调用迁移至结构化 `.info()`/`.warn()`/`.error()`；在 CI 冒烟测试中以 `Buffer.subarray` 替代已弃用的 `Buffer.prototype.slice`；并采用 `Object.hasOwn`、`node:timers/promises`、`import.meta.dirname` 与 `.replaceAll(...)`。
+
+### 修复
+- **Release 发行说明附注标签恢复与双语更新日志链接（`.github/workflows/build-vsix.yml`）**：
+  - 修复 `release` 任务中的 `Generate release notes body with inline VSIX SHA-256` 步骤：当 `actions/checkout` 将本地 `refs/tags/<tag>` 覆盖为轻量 commit 引用时，主动通过 `git fetch --no-tags --force origin "+${TAG_REF}:${TAG_REF}"` 恢复真实附注标签对象（校验 `${TAG_REF}^{commit} == ${GITHUB_SHA}`、剥离 PGP/SSH 签名，并在 `origin` 不可用时借助 `GH_TOKEN` 回退调用 `gh api`），确保后续 GitHub Release 稳定使用精炼的双语附注标签要点而非回退为整段 `CHANGELOG.md` 文本。
+  - 在 `## Release Assets` 之前自动附加指向 `CHANGELOG.md (English)` 与 `CHANGELOG.zh-CN.md (简体中文)` 的直达链接（若正文尚未包含该链接），同时继续为轻量标签或单行标签保留 `CHANGELOG.md` 章节回退逻辑。
+- **LSP 服务端默认回退版本号（`server/internal/server/server.go`）**：将 `opts.Version` 为空时的回退版本号从 `"0.1.0"` 更新至 `"0.2.1"`。
+
 ## [0.2.0] - 2026-12-21
 
 ### 新增

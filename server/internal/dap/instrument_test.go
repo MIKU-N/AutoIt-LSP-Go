@@ -524,11 +524,11 @@ func TestInstrumentLongVariableListChunking(t *testing.T) {
 
 	var b strings.Builder
 	b.WriteString("Opt(\"MustDeclareVars\", 1)\n")
-	for i := 0; i < 200; i++ {
+	for i := range 200 {
 		fmt.Fprintf(&b, "Global $gVeryLongGlobalVariableNameNumber_%03d = %d\n", i, i)
 	}
 	b.WriteString("Func ManyLocals()\n")
-	for i := 0; i < 200; i++ {
+	for i := range 200 {
 		fmt.Fprintf(&b, "\tLocal $vVeryLongLocalVariableNameNumber_%03d = %d\n", i, i)
 	}
 	b.WriteString("\tReturn $vVeryLongLocalVariableNameNumber_000\n")
@@ -795,7 +795,7 @@ func TestInstrumentEntryFunctionBasicAndSkippedTopLevel(t *testing.T) {
 		}
 	}
 	// Ensure standalone top-level `Main()` call was skipped (only `Func Main()` remains).
-	for _, ln := range strings.Split(shadow, "\n") {
+	for ln := range strings.SplitSeq(shadow, "\n") {
 		if strings.TrimSpace(ln) == "Main()" {
 			t.Errorf("top-level Main() call should have been skipped\n--- shadow ---\n%s", shadow)
 		}

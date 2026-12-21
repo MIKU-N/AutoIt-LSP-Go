@@ -5,6 +5,7 @@ package workspace
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -36,8 +37,7 @@ func DetectAutoItInstall() AutoItInstall {
 
 	res := cachedInstall
 	if len(cachedInstall.UserIncludeDirs) > 0 {
-		res.UserIncludeDirs = make([]string, len(cachedInstall.UserIncludeDirs))
-		copy(res.UserIncludeDirs, cachedInstall.UserIncludeDirs)
+		res.UserIncludeDirs = slices.Clone(cachedInstall.UserIncludeDirs)
 	}
 	return res
 }

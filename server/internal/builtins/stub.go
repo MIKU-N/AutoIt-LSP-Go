@@ -1,8 +1,9 @@
 package builtins
 
 import (
+	"cmp"
 	"net/url"
-	"sort"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -202,11 +203,11 @@ func buildVirtualStub(r *Registry) *VirtualStub {
 		}
 	}
 
-	sort.Slice(nativeFuncs, func(i, j int) bool {
-		return strings.ToLower(nativeFuncs[i].Name) < strings.ToLower(nativeFuncs[j].Name)
+	slices.SortFunc(nativeFuncs, func(a, b *SignatureEntry) int {
+		return cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
 	})
-	sort.Slice(udfFuncs, func(i, j int) bool {
-		return strings.ToLower(udfFuncs[i].Name) < strings.ToLower(udfFuncs[j].Name)
+	slices.SortFunc(udfFuncs, func(a, b *SignatureEntry) int {
+		return cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
 	})
 
 	// Collect unique macros and constants from hovers and completions.
@@ -270,16 +271,16 @@ func buildVirtualStub(r *Registry) *VirtualStub {
 	for _, m := range macroMap {
 		macros = append(macros, m)
 	}
-	sort.Slice(macros, func(i, j int) bool {
-		return strings.ToLower(macros[i].name) < strings.ToLower(macros[j].name)
+	slices.SortFunc(macros, func(a, b stubMacroEntry) int {
+		return cmp.Compare(strings.ToLower(a.name), strings.ToLower(b.name))
 	})
 
 	consts := make([]stubConstEntry, 0, len(constMap))
 	for _, c := range constMap {
 		consts = append(consts, c)
 	}
-	sort.Slice(consts, func(i, j int) bool {
-		return strings.ToLower(consts[i].name) < strings.ToLower(consts[j].name)
+	slices.SortFunc(consts, func(a, b stubConstEntry) int {
+		return cmp.Compare(strings.ToLower(a.name), strings.ToLower(b.name))
 	})
 
 	var sb stubBuilder
@@ -445,8 +446,8 @@ func buildStubParamList(params []ParamDoc) string {
 		clean := strings.TrimSpace(strings.Trim(raw, "[]"))
 
 		// Some native docs combine two parameters like "x, y" into one ParamDoc.
-		parts := strings.Split(clean, ",")
-		for _, part := range parts {
+		parts := strings.SplitSeq(clean, ",")
+		for part := range parts {
 			seg := strings.TrimSpace(part)
 			if seg == "" {
 				continue
@@ -573,8 +574,8 @@ func sanitizeSingleLine(s string) string {
 func extractConstantValueAndDesc(c stubConstEntry) (string, string) {
 	val := ""
 	// 1. Prefer explicit `Global Const $X = <val>` from Signature when present.
-	if eqIdx := strings.IndexByte(c.signature, '='); eqIdx >= 0 {
-		cand := strings.TrimSpace(c.signature[eqIdx+1:])
+	if _, after, ok := strings.Cut(c.signature, "="); ok {
+		cand := strings.TrimSpace(after)
 		if isSafeAutoItLiteral(cand) {
 			val = cand
 		}
@@ -582,18 +583,18 @@ func extractConstantValueAndDesc(c stubConstEntry) (string, string) {
 
 	// 2. Strip fenced `#include` blocks from prose and extract leading `` `= <val>` `` if present.
 	doc := strings.ReplaceAll(c.doc, "\r\n", "\n")
-	if fenceIdx := strings.Index(doc, "```"); fenceIdx >= 0 {
-		doc = strings.TrimSpace(doc[:fenceIdx])
+	if before, _, ok := strings.Cut(doc, "```"); ok {
+		doc = strings.TrimSpace(before)
 	}
 
 	trimmed := strings.TrimSpace(doc)
-	if strings.HasPrefix(trimmed, "`=") {
-		if endTick := strings.IndexByte(trimmed[1:], '`'); endTick >= 0 {
-			inner := strings.TrimSpace(trimmed[2 : 1+endTick])
+	if rest, ok := strings.CutPrefix(trimmed, "`="); ok {
+		if inner, after, ok := strings.Cut(rest, "`"); ok {
+			inner = strings.TrimSpace(inner)
 			if val == "" && isSafeAutoItLiteral(inner) {
 				val = inner
 			}
-			trimmed = strings.TrimSpace(trimmed[2+endTick:])
+			trimmed = strings.TrimSpace(after)
 		}
 	}
 

@@ -19,10 +19,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: '1.27'
           cache-dependency-path: server/go.mod
@@ -32,7 +32,7 @@ jobs:
         run: cd server && go vet ./... && go test -race -v ./...
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '26'
           cache: 'npm'
@@ -49,16 +49,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: '1.27'
           cache-dependency-path: server/go.mod
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '26'
           cache: 'npm'
@@ -139,7 +139,7 @@ jobs:
           fi
 
       - name: Upload VSIX artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: autoit-lsp-go-vsix
           path: autoit-lsp-go-*.vsix
@@ -152,10 +152,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '26'
           cache: 'npm'
@@ -164,7 +164,7 @@ jobs:
         run: npm ci
 
       - name: Download VSIX artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: autoit-lsp-go-vsix
           path: vsix-artifact
@@ -265,7 +265,7 @@ jobs:
               while (true) {
                 const headerEnd = rawBuf.indexOf("\r\n\r\n");
                 if (headerEnd === -1) return;
-                const header = rawBuf.slice(0, headerEnd).toString("ascii");
+                const header = rawBuf.subarray(0, headerEnd).toString("ascii");
                 const match = /Content-Length:\s*(\d+)/i.exec(header);
                 if (!match) {
                   throw new Error(`Invalid DAP frame header: ${header}`);
@@ -273,8 +273,8 @@ jobs:
                 const len = Number.parseInt(match[1], 10);
                 const frameEnd = headerEnd + 4 + len;
                 if (rawBuf.length < frameEnd) return;
-                const payload = rawBuf.slice(headerEnd + 4, frameEnd).toString("utf8");
-                rawBuf = rawBuf.slice(frameEnd);
+                const payload = rawBuf.subarray(headerEnd + 4, frameEnd).toString("utf8");
+                rawBuf = rawBuf.subarray(frameEnd);
                 const msg = JSON.parse(payload);
                 if (msg.type === "response" && msg.command === "initialize") {
                   if (msg.success !== true || !msg.body || msg.body.supportsConditionalBreakpoints !== true) {
@@ -356,27 +356,43 @@ jobs:
       actions: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Download VSIX artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: autoit-lsp-go-vsix
           path: release-artifacts
 
       - name: Generate release notes body with inline VSIX SHA-256
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
           VSIX_PATH="release-artifacts/autoit-lsp-go-${VERSION}.vsix"
           test -s "${VSIX_PATH}"
 
+          TAG_REF="refs/tags/${GITHUB_REF_NAME}"
           TAG_BODY=""
-          if [[ "$(git cat-file -t "refs/tags/${GITHUB_REF_NAME}" 2>/dev/null || true)" == "tag" ]]; then
-            TAG_BODY="$(git tag -l --format='%(contents)' "${GITHUB_REF_NAME}")"
+          if [[ "$(git cat-file -t "${TAG_REF}" 2>/dev/null || true)" != "tag" ]] && git remote get-url origin >/dev/null 2>&1; then
+            git fetch --no-tags --force origin "+${TAG_REF}:${TAG_REF}" || true
+          fi
+          if [[ "$(git cat-file -t "${TAG_REF}" 2>/dev/null || true)" == "tag" ]]; then
+            if [[ -z "${GITHUB_SHA:-}" || "$(git rev-parse "${TAG_REF}^{commit}" 2>/dev/null || true)" == "${GITHUB_SHA}" ]]; then
+              TAG_BODY="$(git for-each-ref --format='%(contents)' "${TAG_REF}" | awk '/^-----BEGIN (PGP|SSH) SIGNATURE-----$/ { exit } { print }')"
+            fi
+          elif [[ -n "${GH_TOKEN:-}" && -n "${GITHUB_REPOSITORY:-}" ]] && command -v gh >/dev/null 2>&1; then
+            TAG_OBJ_TYPE="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${GITHUB_REF_NAME}" --jq '.object.type' 2>/dev/null || true)"
+            if [[ "${TAG_OBJ_TYPE}" == "tag" ]]; then
+              TAG_OBJ_SHA="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${GITHUB_REF_NAME}" --jq '.object.sha' 2>/dev/null || true)"
+              if [[ -n "${TAG_OBJ_SHA}" ]]; then
+                TAG_BODY="$({ gh api "repos/${GITHUB_REPOSITORY}/git/tags/${TAG_OBJ_SHA}" --jq '.message' 2>/dev/null || true; } | awk '/^-----BEGIN (PGP|SSH) SIGNATURE-----$/ { exit } { print }')"
+              fi
+            fi
           fi
           TAG_NON_EMPTY_LINES="$(awk 'NF { c++ } END { print c + 0 }' <<< "${TAG_BODY}")"
 
@@ -416,8 +432,21 @@ jobs:
             TRIMMED_BODY="Release \`${GITHUB_REF_NAME}\` of **AutoIt LSP (Go)**."
           fi
 
+          CHANGELOG_LINKS=""
+          if [[ -n "${GITHUB_REPOSITORY:-}" ]]; then
+            REPO_URL="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY}"
+            if [[ -f CHANGELOG.md && -f CHANGELOG.zh-CN.md ]]; then
+              CHANGELOG_LINKS="**Full Changelog / 完整更新日志**: [CHANGELOG.md (English)](${REPO_URL}/blob/${GITHUB_REF_NAME}/CHANGELOG.md) | [CHANGELOG.zh-CN.md (简体中文)](${REPO_URL}/blob/${GITHUB_REF_NAME}/CHANGELOG.zh-CN.md)"
+            elif [[ -f CHANGELOG.md ]]; then
+              CHANGELOG_LINKS="**Full Changelog**: [CHANGELOG.md](${REPO_URL}/blob/${GITHUB_REF_NAME}/CHANGELOG.md)"
+            fi
+          fi
+
           {
             printf '%s\n\n' "${TRIMMED_BODY}"
+            if [[ -n "${CHANGELOG_LINKS}" ]] && ! grep -Eq '\]\([^)]*CHANGELOG\.md([#?][^)]*)?\)' <<< "${TRIMMED_BODY}"; then
+              printf '%s\n\n' "${CHANGELOG_LINKS}"
+            fi
             printf '## Release Assets\n\n'
             printf '| Asset | Contents & Usage |\n'
             printf '| --- | --- |\n'
@@ -437,7 +466,7 @@ jobs:
           cat release-body.md
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           name: "AutoIt LSP (Go) ${{ github.ref_name }}"
           body_path: release-body.md

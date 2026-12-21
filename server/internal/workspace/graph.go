@@ -1,7 +1,8 @@
 package workspace
 
 import (
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -130,9 +131,7 @@ func (g *IncludeGraph) Imports(uri string) []string {
 	if len(src) == 0 {
 		return nil
 	}
-	out := make([]string, len(src))
-	copy(out, src)
-	return out
+	return slices.Clone(src)
 }
 
 // ImportedBy returns a sorted slice of direct canonical importer URIs that `#include` uri.
@@ -149,12 +148,7 @@ func (g *IncludeGraph) ImportedBy(uri string) []string {
 	if len(rev) == 0 {
 		return nil
 	}
-	out := make([]string, 0, len(rev))
-	for imp := range rev {
-		out = append(out, imp)
-	}
-	sort.Strings(out)
-	return out
+	return slices.Sorted(maps.Keys(rev))
 }
 
 // DownwardClosure returns the set of all canonical URIs transitively `#include`d by uri,

@@ -4,7 +4,9 @@
 
 [![GitHub Release](https://img.shields.io/github/v/release/MIKU-N/AutoIt-LSP-Go)](https://github.com/MIKU-N/AutoIt-LSP-Go/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/MIKU-N/AutoIt-LSP-Go/build-vsix.yml?branch=main&label=CI)](https://github.com/MIKU-N/AutoIt-LSP-Go/actions/workflows/build-vsix.yml)
-[![VS Code](https://img.shields.io/badge/VS%20Code-%5E1.90.0-007ACC)](https://code.visualstudio.com/)
+[![VS Code](https://img.shields.io/badge/VS%20Code-%5E1.107.0-007ACC)](https://code.visualstudio.com/)
+[![Go](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![Node.js](https://img.shields.io/badge/Node.js-26%20LTS-5FA04E?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-blue)](./LICENSE)
 
 An AutoIt3 LSP extension for VS Code, implemented in Go. Powered by a standalone Go binary (`autoit-lsp.exe`), it keeps VS Code fast and responsive on large workspaces while providing accurate IntelliSense, automatic `#include` management, cross-file navigation, real-time `AU3Check` diagnostics, interactive Windows debugging (`--dap`), and classic Windows AutoIt3 tools.
@@ -19,7 +21,7 @@ An AutoIt3 LSP extension for VS Code, implemented in Go. Powered by a standalone
 2. In Visual Studio Code, press `Ctrl+Shift+X` to open the Extensions view, click `...` in the top-right corner, and choose **Install from VSIX...** (or install from the terminal):
 
    ```bash
-   code --install-extension autoit-lsp-go-0.2.0.vsix
+   code --install-extension autoit-lsp-go-0.2.1.vsix
    ```
 
 3. Open any `.au3` file — the extension activates automatically on demand.
@@ -30,7 +32,7 @@ An AutoIt3 LSP extension for VS Code, implemented in Go. Powered by a standalone
 
 **Prerequisites:**
 
-- **Visual Studio Code** `1.90.0` or later
+- **Visual Studio Code** `1.107.0` or later
 - **[AutoIt3](https://www.autoitscript.com/site/autoit/downloads/)** installed on Windows (auto-detected from the default install directory and Windows Registry)
 - **[SciTE4AutoIt3](https://www.autoitscript.com/site/autoit-script-editor/downloads/)** (full install, optional) for Compile, Build, Tidy formatting, and Koda Form Designer
 

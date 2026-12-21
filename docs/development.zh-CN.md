@@ -11,8 +11,9 @@
 ## 1. 环境准备
 
 - **Go**：`1.27+`（参见 `server/go.mod`）
-- **Node.js**：`24+` 或 `26 LTS`（CI 使用 Node.js `26`）与随附的 `npm`
-- **Windows 环境（可选，用于实机联调与 E2E）**：如需测试 `AU3Check.exe`、运行/编译/Tidy 格式化命令或运行 Windows VSIX E2E 套件，需在 Windows 上安装 AutoIt3（可选配 SciTE4AutoIt3）
+- **Node.js**：`24.5+` 或 `26 LTS`（`@vscode/test-electron@4` 要求 `>=24.5`；CI 使用 Node.js `26 LTS`）与随附的 `npm`
+- **Visual Studio Code**：`1.107.0+`（与 `package.json` 中的 `engines.vscode: "^1.107.0"` 一致）
+- **Windows 环境（可选，用于实机联调与 E2E）**：如需测试 `AU3Check.exe`、运行/编译/Tidy 格式化命令、交互式调试或运行 Windows VSIX E2E 套件，需在 Windows 上安装 AutoIt3（可选配 SciTE4AutoIt3）
 
 ---
 
@@ -95,7 +96,7 @@ mkdir -p bin
 cd server
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build \
   -trimpath \
-  -ldflags="-s -w -X main.version=0.2.0" \
+  -ldflags="-s -w -X main.version=0.2.1" \
   -o ../bin/autoit-lsp.exe \
   ./cmd/autoit-lsp
 ```
@@ -116,7 +117,7 @@ go build -o ../bin/autoit-lsp ./cmd/autoit-lsp
 
 | 参数 | 说明 |
 | :--- | :--- |
-| `--version` | 输出版本号（例如 `autoit-lsp 0.2.0`）并退出 |
+| `--version` | 输出版本号（例如 `autoit-lsp 0.2.1`）并退出 |
 | `--stdio` | 显式声明以 LSP 模式使用 stdio 传输（默认模式） |
 | `--dap` | 以 Debug Adapter Protocol（DAP 1.x）模式运行交互式调试适配器（通过 stdio 通信，可配合 `--log-file`） |
 | `--log-file <path>` | 将服务端日志追加写入指定文件（默认输出至 `stderr`，LSP 模式下由 VS Code `AutoIt LSP (Go)` 输出面板承接） |
@@ -134,7 +135,7 @@ npm ci
 # TypeScript 类型检查（tsc --noEmit）
 npm run typecheck
 
-# 使用 esbuild 打包 dist/extension.js
+# 使用 esbuild 打包 dist/extension.js（目标：node22）
 npm run build
 
 # 类型检查 + 打包（一步校验）
@@ -143,6 +144,8 @@ npm run check
 # 监听源码变更自动重新打包
 npm run watch
 ```
+
+> **打包目标（`node22` / `ES2024`）与 CI/开发 Node.js（`26 LTS` / `24.5+`）的区别**：`esbuild.config.mjs` 有意使用 `target: 'node22'` 打包 `dist/extension.js`（搭配 `tsconfig.json` 的 `ES2024`），以匹配 VS Code `^1.107.0` 内置的 Electron Extension Host 运行时（VS Code `1.107.0` 内置 Node.js `22.21.1`，直至 VS Code `1.151.x` 仍为 Node.js `24.22.3`）；而 CI 与本地开发/测试工具链运行在 Node.js `26 LTS`（`24.5+`）上。
 
 > 在 VS Code 中开发调试时，确保已编译好对应的 `bin/autoit-lsp`（或 `bin/autoit-lsp.exe`）并执行 `npm run build` / `npm run watch`，然后按 `F5` 启动 Extension Development Host 即可加载本地扩展。
 
@@ -158,7 +161,7 @@ npx @vscode/vsce ls
 
 # 构建客户端并生成 .vsix 安装包
 npm run build
-npx @vscode/vsce package --out autoit-lsp-go-0.2.0.vsix
+npx @vscode/vsce package --out autoit-lsp-go-0.2.1.vsix
 ```
 
 > 也可以直接运行 `npm run package`（等价于 `npm run build && vsce package`）。
@@ -170,7 +173,7 @@ npx @vscode/vsce package --out autoit-lsp-go-0.2.0.vsix
 本地安装验证：
 
 ```bash
-code --install-extension autoit-lsp-go-0.2.0.vsix --force
+code --install-extension autoit-lsp-go-0.2.1.vsix --force
 ```
 
 ---
@@ -196,10 +199,10 @@ code --install-extension autoit-lsp-go-0.2.0.vsix --force
 
 ```bash
 # 指定 VSIX 路径运行
-npm run test:e2e:vsix -- --vsix ./autoit-lsp-go-0.2.0.vsix
+npm run test:e2e:vsix -- --vsix ./autoit-lsp-go-0.2.1.vsix
 
 # 或通过环境变量指定（不传参时会自动在仓库根目录和 vsix-artifact/ 查找 autoit-lsp-go-*.vsix）
-VSIX_PATH=./autoit-lsp-go-0.2.0.vsix npm run test:e2e:vsix
+VSIX_PATH=./autoit-lsp-go-0.2.1.vsix npm run test:e2e:vsix
 ```
 
 > **提示**：该测试用于验证最终打包产物（包含 Windows `autoit-lsp.exe`），推荐在 Windows 环境下执行；在无图形界面的 Linux 环境中需借助 `xvfb-run` 且使用对应平台二进制。
@@ -287,7 +290,7 @@ cd server && go test -v ./internal/builtins/...
 
 ### 9.1 主 VSIX 工作流（`.github/workflows/build-vsix.yml`）
 
-`Build and Package VSIX` 在推送到 `main`、推送 `v*` 标签、发起 Pull Request 或手动触发（`workflow_dispatch`）时自动运行，专注于构建、测试并发布 VS Code 扩展（`.vsix`），不会因独立服务端构建而阻塞 Release 发布：
+`Build and Package VSIX` 在推送到 `main`、推送 `v*` 标签、发起 Pull Request 或手动触发（`workflow_dispatch`）时自动运行（使用 Go `1.27`、Node.js `26 LTS`、`actions/checkout@v7`、`actions/setup-go@v7`、`actions/setup-node@v7`、`actions/upload-artifact@v7`、`actions/download-artifact@v8` 与 `softprops/action-gh-release@v3`），专注于构建、测试并发布 VS Code 扩展（`.vsix`），不会因独立服务端构建而阻塞 Release 发布：
 
 1. **`test`（`ubuntu-latest` + `windows-latest` 双平台矩阵）**：
    - 运行 `cd server && go vet ./... && go test -race -v ./...`。
@@ -300,14 +303,14 @@ cd server && go test -v ./internal/builtins/...
    - 下载构建好的 `.vsix`，解压后对 `autoit-lsp.exe` 依次执行三项二进制冒烟测试：`--version`、`--stdio` LSP JSON-RPC 握手（`initialize` → `shutdown` → `exit`），以及 `--dap` DAP `Content-Length` 帧握手（发送 `initialize` 验证 `success: true`、`supportsConditionalBreakpoints: true` 与 `initialized` 事件，再发送 `disconnect` 正常退出）。
    - 执行 `npm run test:e2e:vsix -- --vsix "${VSIX_PATH}"` 跑完整套 **14 项**真实 VS Code E2E 测试。
 4. **`release`（仅 `refs/tags/v*` 触发，`permissions: contents: write, actions: write`）**：
-   - 只要 `package` 与 `e2e-windows-vsix` 通过，即检出完整仓库历史（`fetch-depth: 0`）、下载 `autoit-lsp-go-vsix` 至 `release-artifacts/`，并从附注标签正文生成 `release-body.md`（若标签无多行说明，则自动回退提取 `CHANGELOG.md` 中对应的 `## [${VERSION}]` 章节）及 **Release Assets** 摘要表。
+   - 只要 `package` 与 `e2e-windows-vsix` 通过，即检出完整仓库历史（`fetch-depth: 0`）、下载 `autoit-lsp-go-vsix` 至 `release-artifacts/`；若 `actions/checkout` 将本地标签引用覆盖为轻量 commit 引用，则通过 `git fetch --no-tags --force origin "+refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"` 恢复真实附注标签对象（校验其指向 `GITHUB_SHA`、剥离 PGP/SSH 签名，并在 `origin` 不可用时借助 `GH_TOKEN` 回退调用 `gh api`），进而从附注标签的精炼双语要点生成 `release-body.md`（仅在轻量标签或单行标签时回退提取 `CHANGELOG.md` 中对应的 `## [${VERSION}]` 章节），随后自动附加指向 `CHANGELOG.md (English)` 与 `CHANGELOG.zh-CN.md (简体中文)` 的直达链接（若正文尚未包含）及 **Release Assets** 摘要表。
    - 调用 `node .github/scripts/update-release-checksums.mjs --file release-body.md --init-markers --platform vsix --asset <vsix>`，在正文末尾生成 `## Checksums (SHA-256)` 章节，写入 VSIX 的 SHA-256 表格并预先种下 `windows`、`linux`、`macos` 三个空标记块。
-   - 立即通过 `softprops/action-gh-release@v2` 发布 GitHub Release，附带 `autoit-lsp-go-${VERSION}.vsix`、`release-body.md` 以及自动生成的 Release Notes。
+   - 立即通过 `softprops/action-gh-release@v3` 发布 GitHub Release，附带 `autoit-lsp-go-${VERSION}.vsix`、`release-body.md` 以及自动生成的 Release Notes。
    - 发布完成后立即使用内置 `GITHUB_TOKEN` 通过 `gh workflow run <workflow> --repo "${GITHUB_REPOSITORY}" --ref "${TAG}" -f "tag=${TAG}"` 派发全部 3 个按平台服务端工作流（无需自定义 PAT、无需轮询，确保在 VSIX Release 已创建后再附加资产，每个工作流最多重试派发 3 次）。
 
 ### 9.2 按平台独立服务端工作流（`workflow_dispatch`）
 
-三个目标操作系统各自拥有独立的工作流文件，均运行在 `ubuntu-latest` 上（`permissions: contents: write`，带按平台隔离的 `concurrency` 分组且 `cancel-in-progress: false`），直接产出裸可执行文件，不再额外打压缩包：
+三个目标操作系统各自拥有独立的工作流文件，均运行在 `ubuntu-latest` 上（`permissions: contents: write`，带按平台隔离的 `concurrency` 分组且 `cancel-in-progress: false`，使用 Go `1.27`、`actions/checkout@v7`、`actions/setup-go@v7` 与 `actions/upload-artifact@v7`），直接产出裸可执行文件，不再额外打压缩包：
 
 | 工作流 | 裸可执行文件 | 校验步骤 | 工作流产物 |
 | :--- | :--- | :--- | :--- |

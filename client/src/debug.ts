@@ -1,4 +1,4 @@
-import * as path from 'path';
+import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { isAnyAbsolutePath, isExistingFile, resolveVariables } from './config';
 import type { ResolvedAutoItConfig } from './config';

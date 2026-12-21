@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -224,7 +225,7 @@ type Server struct {
 func New(opts Options) *Server {
 	ver := strings.TrimSpace(opts.Version)
 	if ver == "" {
-		ver = "0.1.0"
+		ver = "0.2.1"
 	}
 	logger := opts.Logger
 	if logger == nil {
@@ -749,7 +750,7 @@ func (s *Server) handleDidChangeConfiguration(raw json.RawMessage) {
 		prev.AIPath != next.AIPath ||
 		prev.CheckPath != next.CheckPath ||
 		prev.OutputCodePage != next.OutputCodePage ||
-		!stringSlicesEqual(prev.IncludePaths, next.IncludePaths) {
+		!slices.Equal(prev.IncludePaths, next.IncludePaths) {
 		for _, openURI := range s.ws.OpenURIs() {
 			s.triggerDiagnostics(openURI, s.needsTempFile(openURI))
 		}
@@ -758,7 +759,7 @@ func (s *Server) handleDidChangeConfiguration(raw json.RawMessage) {
 	if next.Workspace.EnableBackgroundIndex && hasRoots &&
 		(!prev.Workspace.EnableBackgroundIndex ||
 			prev.Workspace.MaxFiles != next.Workspace.MaxFiles ||
-			!stringSlicesEqual(prev.Workspace.Exclude, next.Workspace.Exclude)) {
+			!slices.Equal(prev.Workspace.Exclude, next.Workspace.Exclude)) {
 		s.startBackgroundScan()
 	}
 }
@@ -1057,18 +1058,6 @@ func fileExists(p string) bool {
 	}
 	info, err := os.Stat(p)
 	return err == nil && !info.IsDir()
-}
-
-func stringSlicesEqual(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
 
 func (s *Server) logWarn(format string, args ...any) {

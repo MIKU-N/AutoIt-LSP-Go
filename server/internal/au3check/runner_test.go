@@ -228,7 +228,7 @@ func TestRunnerTempFileRemapAndCleanup(t *testing.T) {
 		},
 	})
 
-	res, err := runner.Check(context.Background(), CheckRequest{
+	res, err := runner.Check(t.Context(), CheckRequest{
 		FilePath:    origFile,
 		Source:      dirtySource,
 		UseTempFile: true,
@@ -327,14 +327,14 @@ func TestRunnerSingleFlightCancellation(t *testing.T) {
 
 	go func() {
 		defer close(done1)
-		res1, err1 = runner.Check(context.Background(), CheckRequest{FilePath: docPath})
+		res1, err1 = runner.Check(t.Context(), CheckRequest{FilePath: docPath})
 	}()
 
 	// Wait until check #1 is actively running inside ExecFunc.
 	<-started1
 
 	// Launch check #2 for the same document; this must immediately cancel check #1.
-	res2, err2 := runner.Check(context.Background(), CheckRequest{FilePath: docPath})
+	res2, err2 := runner.Check(t.Context(), CheckRequest{FilePath: docPath})
 	if err2 != nil {
 		t.Fatalf("check #2 failed: %v", err2)
 	}
@@ -381,21 +381,19 @@ func TestRunnerConcurrencySemaphore(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make(chan error, totalJobs)
 
-	for i := 0; i < totalJobs; i++ {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			res, err := runner.Check(context.Background(), CheckRequest{
-				FilePath: fmt.Sprintf("/workspace/file_%d.au3", idx),
+	for i := range totalJobs {
+		wg.Go(func() {
+			res, err := runner.Check(t.Context(), CheckRequest{
+				FilePath: fmt.Sprintf("/workspace/file_%d.au3", i),
 			})
 			if err != nil {
 				errs <- err
 				return
 			}
 			if res.Skipped {
-				errs <- fmt.Errorf("file_%d unexpectedly skipped", idx)
+				errs <- fmt.Errorf("file_%d unexpectedly skipped", i)
 			}
-		}(i)
+		})
 	}
 
 	wg.Wait()
@@ -473,7 +471,7 @@ func TestRunnerExitCodesAndSkipConditions(t *testing.T) {
 						return []byte(tc.output), tc.execErr
 					},
 				})
-				res, err := r.Check(context.Background(), CheckRequest{FilePath: docPath})
+				res, err := r.Check(t.Context(), CheckRequest{FilePath: docPath})
 				if tc.wantErr {
 					if err == nil {
 						t.Fatalf("expected error, got nil (res=%+v)", res)
@@ -499,7 +497,7 @@ func TestRunnerExitCodesAndSkipConditions(t *testing.T) {
 				return nil, ctx.Err()
 			},
 		})
-		_, err := r.Check(context.Background(), CheckRequest{FilePath: "/workspace/slow.au3"})
+		_, err := r.Check(t.Context(), CheckRequest{FilePath: "/workspace/slow.au3"})
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("expected context.DeadlineExceeded, got %v", err)
 		}
@@ -517,7 +515,7 @@ func TestRunnerExitCodesAndSkipConditions(t *testing.T) {
 
 		// 1. #AutoIt3Wrapper_Run_AU3Check=n via parsed Doc.
 		disabledSrc := "#AutoIt3Wrapper_Run_AU3Check=n ; skip in this file\nLocal $x = 1\n"
-		res, err := r.Check(context.Background(), CheckRequest{
+		res, err := r.Check(t.Context(), CheckRequest{
 			FilePath: "/workspace/disabled.au3",
 			Source:   disabledSrc,
 			Doc:      parser.Parse("file:///workspace/disabled.au3", disabledSrc),
@@ -527,7 +525,7 @@ func TestRunnerExitCodesAndSkipConditions(t *testing.T) {
 		}
 
 		// 2. #AutoIt3Wrapper_Run_AU3Check=N via Source without Doc.
-		res, err = r.Check(context.Background(), CheckRequest{
+		res, err = r.Check(t.Context(), CheckRequest{
 			FilePath: "/workspace/disabled2.au3",
 			Source:   "  #AutoIt3Wrapper_Run_AU3Check = N\nLocal $x = 1\n",
 		})
@@ -543,7 +541,7 @@ func TestRunnerExitCodesAndSkipConditions(t *testing.T) {
 			`C:\proj\_old1.au3`,
 			`C:\proj\test_old.au3`,
 		} {
-			res, err = r.Check(context.Background(), CheckRequest{FilePath: ignored})
+			res, err = r.Check(t.Context(), CheckRequest{FilePath: ignored})
 			if err != nil || !res.Skipped {
 				t.Errorf("expected Skipped=true for %q, got res=%+v err=%v", ignored, res, err)
 			}
@@ -555,7 +553,7 @@ func TestRunnerExitCodesAndSkipConditions(t *testing.T) {
 
 		// 4. Commented-out directive (#cs..#ce or ;) must NOT skip.
 		commentedSrc := "; #AutoIt3Wrapper_Run_AU3Check=n\n#cs\n#AutoIt3Wrapper_Run_AU3Check=n\n#ce\nLocal $ok = 1\n"
-		res, err = r.Check(context.Background(), CheckRequest{
+		res, err = r.Check(t.Context(), CheckRequest{
 			FilePath: "/workspace/active.au3",
 			Source:   commentedSrc,
 			Doc:      parser.Parse("file:///workspace/active.au3", commentedSrc),
@@ -566,7 +564,7 @@ func TestRunnerExitCodesAndSkipConditions(t *testing.T) {
 
 		// 5. Override `=n` followed by `=y` must NOT skip.
 		overrideSrc := "#AutoIt3Wrapper_Run_AU3Check=n\n#AutoIt3Wrapper_Run_AU3Check=y\nLocal $ok = 1\n"
-		res, err = r.Check(context.Background(), CheckRequest{
+		res, err = r.Check(t.Context(), CheckRequest{
 			FilePath: "/workspace/override.au3",
 			Source:   overrideSrc,
 		})
@@ -580,7 +578,7 @@ func TestRunnerExitCodesAndSkipConditions(t *testing.T) {
 
 		// 6. Empty CheckPath skips cleanly.
 		r.UpdateConfig(Config{CheckPath: ""})
-		res, err = r.Check(context.Background(), CheckRequest{FilePath: "/workspace/main.au3"})
+		res, err = r.Check(t.Context(), CheckRequest{FilePath: "/workspace/main.au3"})
 		if err != nil || !res.Skipped {
 			t.Errorf("empty CheckPath should skip: res=%+v err=%v", res, err)
 		}
@@ -628,7 +626,7 @@ func TestRunnerSafeAU3CheckParams(t *testing.T) {
 		},
 	})
 
-	_, err := r.Check(context.Background(), CheckRequest{
+	_, err := r.Check(t.Context(), CheckRequest{
 		FilePath: "/workspace/params.au3",
 		Source:   src,
 		Doc:      doc,
@@ -780,12 +778,10 @@ func TestOwnerTrackerStaleAndSharedIncludes(t *testing.T) {
 
 	// 8. Concurrent updates and clears must be race-free under `go test -race`.
 	var wg sync.WaitGroup
-	for i := 0; i < 8; i++ {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			owner := fmt.Sprintf(`/workspace/main_%d.au3`, idx)
-			for j := 0; j < 20; j++ {
+	for i := range 8 {
+		wg.Go(func() {
+			owner := fmt.Sprintf(`/workspace/main_%d.au3`, i)
+			for j := range 20 {
 				tracker.Update(owner, map[string][]protocol.Diagnostic{
 					owner:     {diagMainA},
 					sharedInc: {diagSharedA},
@@ -796,7 +792,7 @@ func TestOwnerTrackerStaleAndSharedIncludes(t *testing.T) {
 				}
 			}
 			_ = tracker.RemoveOwner(owner)
-		}(i)
+		})
 	}
 	wg.Wait()
 	if rem := tracker.DiagnosticsFor(sharedInc); len(rem) != 0 {

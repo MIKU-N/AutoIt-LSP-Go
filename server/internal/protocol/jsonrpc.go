@@ -89,13 +89,13 @@ func ReadFrame(r *bufio.Reader) ([]byte, error) {
 		}
 
 		sawHeader = true
-		colon := strings.IndexByte(trimmed, ':')
-		if colon < 0 {
+		before, after, ok := strings.Cut(trimmed, ":")
+		if !ok {
 			return nil, fmt.Errorf("malformed LSP header line: %q", trimmed)
 		}
 
-		name := strings.TrimSpace(trimmed[:colon])
-		value := strings.TrimSpace(trimmed[colon+1:])
+		name := strings.TrimSpace(before)
+		value := strings.TrimSpace(after)
 		if strings.EqualFold(name, "Content-Length") {
 			n, convErr := strconv.Atoi(value)
 			if convErr != nil || n < 0 {
@@ -370,8 +370,7 @@ func (c *Conn) dispatchRequest(parentCtx context.Context, req *RequestMessage) {
 
 		result, err := c.handler.Handle(reqCtx, &reqCopy)
 		if err != nil {
-			var rpcErr *ResponseError
-			if errors.As(err, &rpcErr) {
+			if rpcErr, ok := errors.AsType[*ResponseError](err); ok {
 				_ = c.reply(reqCopy.ID, nil, rpcErr)
 				return
 			}

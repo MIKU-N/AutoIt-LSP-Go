@@ -28,6 +28,7 @@ import { createHash, randomInt } from 'node:crypto';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 export const CHECKSUMS_HEADING = '## Checksums (SHA-256)';
@@ -64,7 +65,7 @@ export function emptyMarkerBlock(platform) {
 }
 
 export function normalizeNewlines(text) {
-  return String(text ?? '').replace(/\r\n/g, '\n');
+  return String(text ?? '').replaceAll('\r\n', '\n');
 }
 
 export function computeFileSha256(filePath) {
@@ -73,7 +74,7 @@ export function computeFileSha256(filePath) {
 }
 
 export function validateEntries(platform, entries) {
-  if (!Object.prototype.hasOwnProperty.call(PLATFORM_TITLES, platform)) {
+  if (!Object.hasOwn(PLATFORM_TITLES, platform)) {
     throw new Error(
       `Unsupported platform '${platform}'. Expected one of: ${PLATFORM_ORDER.join(', ')}`
     );
@@ -246,12 +247,6 @@ export function spliceChecksumBlock(body, platform, entries, options = {}) {
   }
 
   return nextBody;
-}
-
-function sleep(ms) {
-  return new Promise((resolvePromise) => {
-    setTimeout(resolvePromise, ms);
-  });
 }
 
 function readReleaseBodyViaGh(repo, tag) {

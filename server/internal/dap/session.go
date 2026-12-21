@@ -11,10 +11,11 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -356,25 +357,19 @@ func (s *Session) HandleRequest(ctx context.Context, req *Request) {
 		s.handleScopes(req)
 	case "variables":
 		reqCopy := *req
-		s.wg.Add(1)
-		go func() {
-			defer s.wg.Done()
+		s.wg.Go(func() {
 			s.handleVariables(&reqCopy)
-		}()
+		})
 	case "setVariable":
 		reqCopy := *req
-		s.wg.Add(1)
-		go func() {
-			defer s.wg.Done()
+		s.wg.Go(func() {
 			s.handleSetVariable(&reqCopy)
-		}()
+		})
 	case "evaluate":
 		reqCopy := *req
-		s.wg.Add(1)
-		go func() {
-			defer s.wg.Done()
+		s.wg.Go(func() {
 			s.handleEvaluate(&reqCopy)
-		}()
+		})
 	case "continue":
 		s.handleResume(req, "continue")
 	case "next":
@@ -538,11 +533,9 @@ func (s *Session) handleLaunch(_ context.Context, req *Request) {
 	s.mu.Unlock()
 
 	// Start accepting runtime IPC connections BEFORE spawning AutoIt3.exe.
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
+	s.wg.Go(func() {
 		s.acceptLoop(ipcSrv)
-	}()
+	})
 
 	procCfg := processConfig{
 		ExePath:        exePath,
@@ -577,12 +570,10 @@ func (s *Session) handleLaunch(_ context.Context, req *Request) {
 	}
 	s.mu.Unlock()
 
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
+	s.wg.Go(func() {
 		defer close(procDone)
 		s.waitInitialProcess(proc)
-	}()
+	})
 
 	if args.RunAsAdmin {
 		s.sendConsoleOutput("Requesting administrator elevation (UAC)...\n")
@@ -771,11 +762,7 @@ func (s *Session) reResolveAllBreakpointsLocked() []Breakpoint {
 	if s.plan == nil || len(s.breakpoints) == 0 {
 		return nil
 	}
-	keys := make([]string, 0, len(s.breakpoints))
-	for canonPath := range s.breakpoints {
-		keys = append(keys, canonPath)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(s.breakpoints))
 
 	var changed []Breakpoint
 	for _, canonPath := range keys {
@@ -787,12 +774,9 @@ func (s *Session) reResolveAllBreakpointsLocked() []Breakpoint {
 }
 
 func hasIPCBreakpointAtLine(bps []ipcBreakpoint, line int) bool {
-	for _, bp := range bps {
-		if bp.Line == line {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(bps, func(bp ipcBreakpoint) bool {
+		return bp.Line == line
+	})
 }
 
 func (s *Session) userIPCBreakpointsForFileLocked(fileID int) []ipcBreakpoint {
@@ -844,9 +828,7 @@ func (s *Session) buildConfigCmdLocked(stopOnEntry bool) ipcConfigCmd {
 	for _, entry := range s.breakpoints {
 		if entry.fileID > 0 && len(entry.resolved) > 0 {
 			key := strconv.Itoa(entry.fileID)
-			copied := make([]ipcBreakpoint, len(entry.resolved))
-			copy(copied, entry.resolved)
-			bpMap[key] = copied
+			bpMap[key] = slices.Clone(entry.resolved)
 		}
 	}
 	if s.entryFuncBPActive && s.entryFuncBPFileID > 0 && s.entryFuncBPLine > 0 {
@@ -901,8 +883,7 @@ func (s *Session) handleStackTrace(req *Request) {
 	}
 
 	s.mu.Lock()
-	rawFrames := make([]ipcStackFrame, len(s.stackFrames))
-	copy(rawFrames, s.stackFrames)
+	rawFrames := slices.Clone(s.stackFrames)
 	plan := s.plan
 	s.mu.Unlock()
 
@@ -931,16 +912,10 @@ func (s *Session) handleStackTrace(req *Request) {
 	}
 
 	total := len(allFrames)
-	start := args.StartFrame
-	if start < 0 {
-		start = 0
-	}
-	if start > total {
-		start = total
-	}
+	start := min(max(args.StartFrame, 0), total)
 	end := total
-	if args.Levels > 0 && start+args.Levels < end {
-		end = start + args.Levels
+	if args.Levels > 0 {
+		end = min(start+args.Levels, total)
 	}
 
 	s.sendResponse(req, StackTraceResponseBody{
@@ -1331,11 +1306,9 @@ func (s *Session) acceptLoop(srv IPCServer) {
 			return
 		}
 
-		s.wg.Add(1)
-		go func(c IPCConn) {
-			defer s.wg.Done()
-			s.handleIncomingIPCConn(c)
-		}(conn)
+		s.wg.Go(func() {
+			s.handleIncomingIPCConn(conn)
+		})
 	}
 }
 
@@ -1546,8 +1519,7 @@ func (s *Session) handleRuntimeStopped(rc *runtimeConn, msg ipcStoppedMsg) {
 	s.clearVarRefsLocked()
 
 	if len(msg.Stack) > 0 {
-		s.stackFrames = make([]ipcStackFrame, len(msg.Stack))
-		copy(s.stackFrames, msg.Stack)
+		s.stackFrames = slices.Clone(msg.Stack)
 	} else {
 		s.stackFrames = []ipcStackFrame{{
 			ID:     0,
@@ -1589,8 +1561,7 @@ func (s *Session) handleRuntimeElevating(rc *runtimeConn, msg ipcElevatingMsg) {
 }
 
 func (s *Session) deliverRPCReply(reqID int, msgType string, raw []byte) {
-	rawCopy := make([]byte, len(raw))
-	copy(rawCopy, raw)
+	rawCopy := slices.Clone(raw)
 
 	s.mu.Lock()
 	entry := s.pendingRPC[reqID]
@@ -1911,8 +1882,8 @@ func parseHitCondition(cond string) int {
 		return 0
 	}
 	for _, prefix := range []string{">=", "==", ">", "="} {
-		if strings.HasPrefix(s, prefix) {
-			s = strings.TrimSpace(strings.TrimPrefix(s, prefix))
+		if after, ok := strings.CutPrefix(s, prefix); ok {
+			s = strings.TrimSpace(after)
 			break
 		}
 	}

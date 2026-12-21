@@ -3,9 +3,10 @@ package server
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -331,11 +332,7 @@ func (s *Server) publishDiagnosticsMap(byFile map[string][]protocol.Diagnostic) 
 }
 
 func (s *Server) buildPublishPayloads(byFile map[string][]protocol.Diagnostic) []protocol.PublishDiagnosticsParams {
-	keys := make([]string, 0, len(byFile))
-	for k := range byFile {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(byFile))
 
 	payloads := make([]protocol.PublishDiagnosticsParams, 0, len(keys))
 	for _, fileKey := range keys {
@@ -425,7 +422,7 @@ func hasURIScheme(s string) bool {
 		// Reject empty scheme and single-letter Windows drives like "C:\...".
 		return false
 	}
-	for i := 0; i < idx; i++ {
+	for i := range idx {
 		c := s[i]
 		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 		isDigit := c >= '0' && c <= '9'

@@ -2,7 +2,7 @@
   "name": "autoit-lsp-go",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "publisher": "MIKU-N",
   "license": "SEE LICENSE IN LICENSE",
   "icon": "img/ai_icon.png",
@@ -11,7 +11,7 @@
     "theme": "dark"
   },
   "engines": {
-    "vscode": "^1.90.0"
+    "vscode": "^1.107.0"
   },
   "categories": [
     "Programming Languages",
@@ -917,15 +917,15 @@
     "vscode:prepublish": "npm run build"
   },
   "dependencies": {
-    "iconv-lite": "^0.6.3",
-    "vscode-languageclient": "^9.0.1"
+    "iconv-lite": "^0.7.3",
+    "vscode-languageclient": "^12.0.0"
   },
   "devDependencies": {
-    "@types/node": "^26.0.0",
-    "@types/vscode": "^1.90.0",
-    "@vscode/test-electron": "^2.4.1",
-    "@vscode/vsce": "^3.2.1",
-    "esbuild": "^0.25.0",
-    "typescript": "^5.7.0"
+    "@types/node": "^26.6.12",
+    "@types/vscode": "~1.107.0",
+    "@vscode/test-electron": "^4.0.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2"
   }
 }

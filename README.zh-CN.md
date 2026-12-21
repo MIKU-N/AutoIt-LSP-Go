@@ -24,9 +24,9 @@
 
 3. 打开任意 `.au3` 文件即可自动按需启动，无需手动开启。
 
-**独立服务器可执行包（可选）：**
+**独立服务器可执行文件（可选）：**
 
-[GitHub Releases](https://github.com/MIKU-N/AutoIt-LSP-Go/releases) 同时发布适用于 `windows`、`linux`、`darwin`（`amd64` / `arm64`）的独立 `autoit-lsp` 服务端压缩包（`autoit-lsp-<version>-<os>-<arch>.{zip,tar.gz}`，每个压缩包均内含 `LICENSE` 与 `NOTICE`），并附带 `SHA256SUMS.txt` 校验文件。如需单独以 LSP（`--stdio`）/ DAP（`--dap`）模式运行，或在非 Windows 平台通过 `autoit.lsp.path` 指定原生二进制，可直接下载对应平台的压缩包。
+[GitHub Releases](https://github.com/MIKU-N/AutoIt-LSP-Go/releases) 同时直接附带独立的 `autoit-lsp` 裸可执行文件（无需解压），覆盖 Windows（`autoit-lsp-<version>-windows-{amd64,arm64}.exe`）、Linux（`autoit-lsp-<version>-linux-{amd64,arm64}`）与 macOS（`autoit-lsp-<version>-darwin-{amd64,arm64}`），并在 GitHub Release 说明正文内直接列出各文件的 SHA-256 校验值（`## Checksums (SHA-256)`）。如需单独以 LSP（`--stdio`）/ DAP（`--dap`）模式运行，或在非 Windows 平台通过 `autoit.lsp.path` 指定原生二进制，直接下载对应平台的可执行文件即可（Linux / macOS 下载后请执行 `chmod +x` 赋予执行权限）。
 
 **环境要求：**
 

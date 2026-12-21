@@ -61,7 +61,14 @@ This guide explains how to build **AutoIt LSP (Go)** from source, run Go unit te
 ├── package.json                # VS Code extension manifest (with "l10n": "./l10n") & npm scripts
 ├── package.nls.json            # English manifest localization
 ├── package.nls.zh-cn.json      # Simplified Chinese manifest localization
-└── .github/workflows/build-vsix.yml  # CI test, cross-compile, VSIX packaging & release pipeline
+└── .github/                    # GitHub Actions workflows & release helper scripts
+    ├── scripts/
+    │   └── update-release-checksums.mjs  # Concurrency-safe inline Release SHA-256 updater
+    └── workflows/
+        ├── build-vsix.yml                # Primary VSIX test, package, Windows E2E & Release workflow
+        ├── build-server-windows.yml      # Standalone Windows (amd64/arm64) server build & attach workflow
+        ├── build-server-linux.yml        # Standalone Linux (amd64/arm64) server build, smoke-test & attach workflow
+        └── build-server-macos.yml        # Standalone macOS (amd64/arm64) server build & attach workflow
 ```
 
 ---
@@ -101,7 +108,7 @@ cd server
 go build -o ../bin/autoit-lsp ./cmd/autoit-lsp
 ```
 
-On non-Windows hosts the extension automatically falls back to `bin/autoit-lsp`, or you can point `autoit.lsp.path` directly to any custom binary. Pre-built standalone `autoit-lsp` executable archives (`autoit-lsp-<version>-<os>-<arch>.{zip,tar.gz}` for `windows`/`linux`/`darwin`, `amd64`/`arm64`, each bundling `LICENSE` and `NOTICE`, plus `SHA256SUMS.txt`) are also published on [GitHub Releases](https://github.com/MIKU-N/AutoIt-LSP-Go/releases) for standalone LSP/DAP usage or `autoit.lsp.path`.
+On non-Windows hosts the extension automatically falls back to `bin/autoit-lsp`, or you can point `autoit.lsp.path` directly to any custom binary. Pre-built standalone `autoit-lsp` bare executables (`autoit-lsp-<version>-windows-{amd64,arm64}.exe`, `autoit-lsp-<version>-linux-{amd64,arm64}`, and `autoit-lsp-<version>-darwin-{amd64,arm64}`, with inline SHA-256 checksums in the Release notes) are also attached directly to [GitHub Releases](https://github.com/MIKU-N/AutoIt-LSP-Go/releases) for standalone LSP/DAP usage or `autoit.lsp.path`.
 
 ### 3.3 Command-Line Flags
 
@@ -158,7 +165,7 @@ npx @vscode/vsce package --out autoit-lsp-go-0.2.0.vsix
 
 Verification checklist:
 - **Must include**: `dist/extension.js`, `bin/autoit-lsp.exe`, `package.json`, `package.nls.json`, `package.nls.zh-cn.json`, `l10n/bundle.l10n.json`, `l10n/bundle.l10n.zh-cn.json` (all `package.nls*.json` and `l10n/bundle.l10n*.json`), `LICENSE`, `NOTICE`, `README.md`, `CHANGELOG.md`, `syntaxes/`, `snippets/`, `img/`.
-- **Must exclude**: `server/`, `client/`, `scripts/`, `test/`, `docs/`, `server-packages/`, `README.zh-CN.md`, `CHANGELOG.zh-CN.md`, `node_modules/`, and other development/test/companion files (excluded via `.vscodeignore`; `vsce` automatically rewrites relative links in `README.md` and `CHANGELOG.md` pointing to `./README.zh-CN.md`, `./CHANGELOG.zh-CN.md`, `./docs/*`, `./LICENSE`, and `./NOTICE` to GitHub repository URLs).
+- **Must exclude**: `server/`, `client/`, `scripts/`, `test/`, `docs/`, `.github/`, `server-bins/`, `README.zh-CN.md`, `CHANGELOG.zh-CN.md`, `node_modules/`, and other development/test/companion files (excluded via `.vscodeignore`; `vsce` automatically rewrites relative links in `README.md` and `CHANGELOG.md` pointing to `./README.zh-CN.md`, `./CHANGELOG.zh-CN.md`, `./docs/*`, `./LICENSE`, and `./NOTICE` to GitHub repository URLs).
 
 Local install test:
 
@@ -276,22 +283,52 @@ cd server && go test -v ./internal/builtins/...
 
 ## 9. GitHub Actions CI/CD Pipeline
 
-`.github/workflows/build-vsix.yml` runs automatically on pushes to `main`, `v*` tags, pull requests, and manual `workflow_dispatch` triggers across four jobs:
+Release automation is split between a **primary VSIX workflow** that publishes the GitHub Release immediately once VSIX validation succeeds and **three independent per-platform standalone server workflows** that cross-compile bare executables, attach them to the Release, and update inline SHA-256 tables in the Release description.
+
+### 9.1 Primary VSIX Workflow (`.github/workflows/build-vsix.yml`)
+
+`Build and Package VSIX` runs automatically on pushes to `main`, `v*` tags, pull requests, and manual `workflow_dispatch` triggers. It focuses strictly on the VS Code extension (`.vsix`) and never blocks Release publication on standalone server binaries:
 
 1. **`test` (`ubuntu-latest` + `windows-latest` matrix)**:
    - Runs `cd server && go vet ./... && go test -race -v ./...`.
    - Runs `npm ci && npm run check` (TypeScript typecheck + esbuild bundle).
 2. **`package` (`ubuntu-latest`)**:
-   - Resolves the release version from `v*` tags or `package.json` and cross-compiles `bin/autoit-lsp.exe` (injecting `-X main.version=${VERSION}`).
-   - Runs `npm run build` and `npx @vscode/vsce package`, verifying the VSIX contains `extension/bin/autoit-lsp.exe`, `extension/dist/extension.js`, `extension/package.nls.json`, `extension/package.nls.zh-cn.json`, `extension/l10n/bundle.l10n.json`, `extension/l10n/bundle.l10n.zh-cn.json` (`l10n/bundle.l10n*.json`), and `extension/NOTICE`, while excluding `extension/test/` and `extension/docs/` (`.vscodeignore` also excludes `server-packages/**`, `README.zh-CN.md`, and `CHANGELOG.zh-CN.md`).
-   - Cross-compiles and packages 6 standalone `autoit-lsp` server archives into `server-packages/` (`autoit-lsp-${VERSION}-windows-{amd64,arm64}.zip`, `autoit-lsp-${VERSION}-linux-{amd64,arm64}.tar.gz`, and `autoit-lsp-${VERSION}-darwin-{amd64,arm64}.tar.gz`, each bundling the executable plus `LICENSE` and `NOTICE`), verifies archive contents, and smoke-tests the extracted `linux-amd64` binary (`--version`).
-   - Uploads both the `.vsix` artifact (`autoit-lsp-go-vsix`) and the 6 standalone server archives (`autoit-lsp-server-packages`).
+   - Resolves the version from `v*` tags or `package.json` and cross-compiles Windows `amd64` `bin/autoit-lsp.exe` (injecting `-X main.version=${VERSION}`).
+   - Runs `npm run build` and `npx @vscode/vsce package --out autoit-lsp-go-${VERSION}.vsix`, verifying the VSIX contains `extension/bin/autoit-lsp.exe`, `extension/dist/extension.js`, `extension/package.nls.json`, `extension/package.nls.zh-cn.json`, `extension/l10n/bundle.l10n.json`, `extension/l10n/bundle.l10n.zh-cn.json`, `extension/LICENSE` (or `LICENSE.txt`), and `extension/NOTICE`, while excluding `extension/test/`, `extension/docs/`, `extension/server-bins/`, and `extension/.github/` (`.vscodeignore` also excludes `README.zh-CN.md`, `CHANGELOG.zh-CN.md`, and `release-body.md`).
+   - Uploads the `.vsix` workflow artifact (`autoit-lsp-go-vsix`).
 3. **`e2e-windows-vsix` (`windows-latest`)**:
    - Downloads and unpacks the `.vsix`, running three binary smoke tests against `autoit-lsp.exe`: `--version`, `--stdio` LSP JSON-RPC handshake (`initialize` → `shutdown` → `exit`), and `--dap` DAP `Content-Length` handshake (`initialize` checking `success: true`, `supportsConditionalBreakpoints: true`, and the `initialized` event, followed by clean `disconnect`).
    - Runs `npm run test:e2e:vsix -- --vsix "${VSIX_PATH}"` executing all **14** real VS Code E2E tests.
-4. **`release` (`refs/tags/v*` only)**:
-   - Once build and Windows E2E pass, checks out the repository (`fetch-depth: 0`), downloads both `autoit-lsp-go-vsix` and `autoit-lsp-server-packages` into `release-artifacts/`, and generates `SHA256SUMS.txt` across the `.vsix` and all 6 standalone server archives.
-   - Composes `release-body.md` from the annotated tag message (falling back to the matching `## [${VERSION}]` section in `CHANGELOG.md` when the tag lacks multi-line notes) plus a **Release Assets** summary, then publishes the GitHub Release via `softprops/action-gh-release@v2` attaching `autoit-lsp-go-${VERSION}.vsix`, all 6 `autoit-lsp-${VERSION}-<os>-<arch>.{zip,tar.gz}` standalone server archives, `SHA256SUMS.txt`, the release notes body, and auto-generated release notes.
+4. **`release` (`refs/tags/v*` only, `permissions: contents: write, actions: write`)**:
+   - As soon as `package` and `e2e-windows-vsix` pass, checks out the repository (`fetch-depth: 0`), downloads `autoit-lsp-go-vsix` into `release-artifacts/`, and composes `release-body.md` from the annotated tag message (falling back to the matching `## [${VERSION}]` section in `CHANGELOG.md` when the tag lacks multi-line notes) plus a **Release Assets** table.
+   - Runs `node .github/scripts/update-release-checksums.mjs --file release-body.md --init-markers --platform vsix --asset <vsix>` to append `## Checksums (SHA-256)` with the VSIX SHA-256 table and pre-seeded empty marker blocks for `windows`, `linux`, and `macos`.
+   - Immediately publishes the GitHub Release via `softprops/action-gh-release@v2` attaching `autoit-lsp-go-${VERSION}.vsix`, `release-body.md`, and auto-generated release notes.
+   - Immediately dispatches all 3 per-platform standalone server workflows via `gh workflow run <workflow> --repo "${GITHUB_REPOSITORY}" --ref "${TAG}" -f "tag=${TAG}"` using the built-in `GITHUB_TOKEN` (zero custom PATs, zero polling, guaranteed post-Release execution, with up to 3 dispatch attempts per workflow).
+
+### 9.2 Per-Platform Standalone Server Workflows (`workflow_dispatch`)
+
+Each target OS has its own isolated workflow on `ubuntu-latest` (`permissions: contents: write`, per-platform `concurrency` group without `cancel-in-progress`), producing bare executables directly without archive wrapping:
+
+| Workflow | Bare Executables | Verification | Workflow Artifact |
+| :--- | :--- | :--- | :--- |
+| `.github/workflows/build-server-windows.yml` (`Build Standalone Server (Windows)`) | `autoit-lsp-<version>-windows-amd64.exe`, `autoit-lsp-<version>-windows-arm64.exe` | Valid PE (`MZ`) headers | `autoit-lsp-server-windows` |
+| `.github/workflows/build-server-linux.yml` (`Build Standalone Server (Linux)`) | `autoit-lsp-<version>-linux-amd64`, `autoit-lsp-<version>-linux-arm64` | Valid ELF headers + `linux-amd64 --version` == `autoit-lsp <version>` smoke test | `autoit-lsp-server-linux` |
+| `.github/workflows/build-server-macos.yml` (`Build Standalone Server (macOS)`) | `autoit-lsp-<version>-darwin-amd64`, `autoit-lsp-<version>-darwin-arm64` | Valid 64-bit Mach-O headers | `autoit-lsp-server-macos` |
+
+Trigger modes (`on: workflow_dispatch` with optional `tag` input):
+- **Release attach mode (`tag` = `v*`, auto-dispatched by `build-vsix.yml` or invoked manually to rebuild/re-attach a single platform)**: Checks out `refs/tags/<tag>`, confirms the GitHub Release exists, uploads the platform's bare executables via `gh release upload "${TAG}" ... --clobber`, and updates its inline SHA-256 block in the Release body via `.github/scripts/update-release-checksums.mjs`.
+- **Artifact-only mode (empty `tag` on a branch)**: Cross-compiles, verifies, and uploads the workflow artifact only, without touching any GitHub Release.
+
+### 9.3 Inline Release Checksums (`.github/scripts/update-release-checksums.mjs`)
+
+Instead of a separate checksum asset file, SHA-256 digests are written directly into a `## Checksums (SHA-256)` section of the GitHub Release body as per-platform GFM tables (`| File | SHA-256 |`), each wrapped outside the table by HTML comment markers:
+
+- `<!-- sha256:vsix -->` ... `<!-- /sha256:vsix -->` (`### VS Code Extension (VSIX)`)
+- `<!-- sha256:windows -->` ... `<!-- /sha256:windows -->` (`### Standalone Server (Windows)`)
+- `<!-- sha256:linux -->` ... `<!-- /sha256:linux -->` (`### Standalone Server (Linux)`)
+- `<!-- sha256:macos -->` ... `<!-- /sha256:macos -->` (`### Standalone Server (macOS)`)
+
+`.github/scripts/update-release-checksums.mjs` uses pure Node.js built-ins (zero external dependencies) with compare-and-retry, per-platform initial stagger, and settle jitter: it reads the current Release body (`gh release view --json body`), splices only the target platform's marker block while asserting all surrounding release notes and sibling blocks stay verbatim, writes back via `gh release edit --notes-file`, and re-reads to verify no concurrent platform update clobbered its block. It also supports `--file <path>` mode (with `--init-markers`) for seeding `release-body.md` and offline unit testing.
 
 ---
 

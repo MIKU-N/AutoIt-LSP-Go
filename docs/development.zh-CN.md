@@ -61,7 +61,14 @@
 ├── package.json                # VS Code 扩展清单（含 "l10n": "./l10n"）与 npm 脚本
 ├── package.nls.json            # 英文清单本地化文案
 ├── package.nls.zh-cn.json      # 简体中文清单本地化文案
-└── .github/workflows/build-vsix.yml  # CI 测试、交叉编译、VSIX 打包与发布流水线
+└── .github/                    # GitHub Actions 工作流与发布辅助脚本
+    ├── scripts/
+    │   └── update-release-checksums.mjs  # 并发安全的 Release 正文内联 SHA-256 更新脚本
+    └── workflows/
+        ├── build-vsix.yml                # 主工作流：VSIX 测试、打包、Windows E2E 与即时发布 Release
+        ├── build-server-windows.yml      # 独立 Windows（amd64/arm64）服务端构建与附加工作流
+        ├── build-server-linux.yml        # 独立 Linux（amd64/arm64）服务端构建、冒烟测试与附加工作流
+        └── build-server-macos.yml        # 独立 macOS（amd64/arm64）服务端构建与附加工作流
 ```
 
 ---
@@ -101,7 +108,7 @@ cd server
 go build -o ../bin/autoit-lsp ./cmd/autoit-lsp
 ```
 
-扩展在非 Windows 环境下会自动回退查找 `bin/autoit-lsp`，也可以通过设置 `autoit.lsp.path` 直接指向任意自定义二进制。此外，[GitHub Releases](https://github.com/MIKU-N/AutoIt-LSP-Go/releases) 亦同步提供面向 `windows`/`linux`/`darwin`（`amd64`/`arm64`）的预编译独立 `autoit-lsp` 可执行压缩包（`autoit-lsp-<version>-<os>-<arch>.{zip,tar.gz}`，均随附 `LICENSE` 与 `NOTICE`）及 `SHA256SUMS.txt`，可用于独立 LSP/DAP 场景或直接配置 `autoit.lsp.path`。
+扩展在非 Windows 环境下会自动回退查找 `bin/autoit-lsp`，也可以通过设置 `autoit.lsp.path` 直接指向任意自定义二进制。此外，[GitHub Releases](https://github.com/MIKU-N/AutoIt-LSP-Go/releases) 也直接附带面向 Windows（`autoit-lsp-<version>-windows-{amd64,arm64}.exe`）、Linux（`autoit-lsp-<version>-linux-{amd64,arm64}`）与 macOS（`autoit-lsp-<version>-darwin-{amd64,arm64}`）的预编译独立 `autoit-lsp` 裸可执行文件（发行说明正文内直接给出 SHA-256 校验值），可用于独立 LSP/DAP 场景或直接配置 `autoit.lsp.path`。
 
 ### 3.3 命令行参数
 
@@ -158,7 +165,7 @@ npx @vscode/vsce package --out autoit-lsp-go-0.2.0.vsix
 
 检验要点：
 - 包内必须包含 `dist/extension.js`、`bin/autoit-lsp.exe`、`package.json`、`package.nls.json`、`package.nls.zh-cn.json`、`l10n/bundle.l10n.json`、`l10n/bundle.l10n.zh-cn.json`（即全部 `package.nls*.json` 与 `l10n/bundle.l10n*.json`）、`LICENSE`、`NOTICE`、`README.md`、`CHANGELOG.md`、`syntaxes/`、`snippets/`、`img/`。
-- 包内不应包含 `server/`、`client/`、`scripts/`、`test/`、`docs/`、`server-packages/`、`README.zh-CN.md`、`CHANGELOG.zh-CN.md`、`node_modules/` 等开发、测试与附属文档（由 `.vscodeignore` 排除；`vsce` 会自动将 `README.md` 与 `CHANGELOG.md` 中指向 `./README.zh-CN.md`、`./CHANGELOG.zh-CN.md`、`./docs/*`、`./LICENSE`、`./NOTICE` 的相对链接改写为 GitHub 仓库链接）。
+- 包内不应包含 `server/`、`client/`、`scripts/`、`test/`、`docs/`、`.github/`、`server-bins/`、`README.zh-CN.md`、`CHANGELOG.zh-CN.md`、`node_modules/` 等开发、测试与附属文档（由 `.vscodeignore` 排除；`vsce` 会自动将 `README.md` 与 `CHANGELOG.md` 中指向 `./README.zh-CN.md`、`./CHANGELOG.zh-CN.md`、`./docs/*`、`./LICENSE`、`./NOTICE` 的相对链接改写为 GitHub 仓库链接）。
 
 本地安装验证：
 
@@ -276,22 +283,52 @@ cd server && go test -v ./internal/builtins/...
 
 ## 9. GitHub Actions CI/CD 流水线
 
-`.github/workflows/build-vsix.yml` 在推送到 `main`、推送 `v*` 标签、发起 Pull Request 或手动触发（`workflow_dispatch`）时自动运行，包含四个阶段：
+发布流水线拆分为一个**主 VSIX 工作流**（只要 VSIX 构建与验证通过即刻发布 GitHub Release）以及**三个独立的按平台服务端工作流**（各自交叉编译裸可执行文件、附加到对应 Release 并更新 Release 正文内的 SHA-256 校验表）。
+
+### 9.1 主 VSIX 工作流（`.github/workflows/build-vsix.yml`）
+
+`Build and Package VSIX` 在推送到 `main`、推送 `v*` 标签、发起 Pull Request 或手动触发（`workflow_dispatch`）时自动运行，专注于构建、测试并发布 VS Code 扩展（`.vsix`），不会因独立服务端构建而阻塞 Release 发布：
 
 1. **`test`（`ubuntu-latest` + `windows-latest` 双平台矩阵）**：
    - 运行 `cd server && go vet ./... && go test -race -v ./...`。
    - 运行 `npm ci && npm run check`（TypeScript 类型检查 + esbuild 构建）。
 2. **`package`（`ubuntu-latest`）**：
-   - 从 `v*` 标签或 `package.json` 解析版本号，交叉编译 `bin/autoit-lsp.exe`（注入 `-X main.version=${VERSION}`）。
-   - 执行 `npm run build` 与 `npx @vscode/vsce package`，并检查 VSIX 压缩包内包含 `extension/bin/autoit-lsp.exe`、`extension/dist/extension.js`、`extension/package.nls.json`、`extension/package.nls.zh-cn.json`、`extension/l10n/bundle.l10n.json`、`extension/l10n/bundle.l10n.zh-cn.json`（`l10n/bundle.l10n*.json`）及 `extension/NOTICE`，且不含 `extension/test/` 与 `extension/docs/`（`.vscodeignore` 同时排除了 `server-packages/**`、`README.zh-CN.md` 与 `CHANGELOG.zh-CN.md`）。
-   - 交叉编译并打包 6 份独立 `autoit-lsp` 服务端压缩包至 `server-packages/`（`autoit-lsp-${VERSION}-windows-{amd64,arm64}.zip`、`autoit-lsp-${VERSION}-linux-{amd64,arm64}.tar.gz`、`autoit-lsp-${VERSION}-darwin-{amd64,arm64}.tar.gz`，每份均包含可执行文件与 `LICENSE`、`NOTICE`），校验压缩包内容并对解压出的 `linux-amd64` 二进制执行 `--version` 冒烟测试。
-   - 同时上传 `.vsix` 产物（`autoit-lsp-go-vsix`）与 6 份独立服务端压缩包（`autoit-lsp-server-packages`）。
+   - 从 `v*` 标签或 `package.json` 解析版本号，交叉编译 Windows `amd64` 的 `bin/autoit-lsp.exe`（注入 `-X main.version=${VERSION}`）。
+   - 执行 `npm run build` 与 `npx @vscode/vsce package --out autoit-lsp-go-${VERSION}.vsix`，校验 VSIX 内包含 `extension/bin/autoit-lsp.exe`、`extension/dist/extension.js`、`extension/package.nls.json`、`extension/package.nls.zh-cn.json`、`extension/l10n/bundle.l10n.json`、`extension/l10n/bundle.l10n.zh-cn.json`、`extension/LICENSE`（或 `LICENSE.txt`）及 `extension/NOTICE`，且不含 `extension/test/`、`extension/docs/`、`extension/server-bins/` 与 `extension/.github/`（`.vscodeignore` 同时排除了 `README.zh-CN.md`、`CHANGELOG.zh-CN.md` 与 `release-body.md`）。
+   - 上传 `.vsix` 工作流产物（`autoit-lsp-go-vsix`）。
 3. **`e2e-windows-vsix`（`windows-latest`）**：
    - 下载构建好的 `.vsix`，解压后对 `autoit-lsp.exe` 依次执行三项二进制冒烟测试：`--version`、`--stdio` LSP JSON-RPC 握手（`initialize` → `shutdown` → `exit`），以及 `--dap` DAP `Content-Length` 帧握手（发送 `initialize` 验证 `success: true`、`supportsConditionalBreakpoints: true` 与 `initialized` 事件，再发送 `disconnect` 正常退出）。
    - 执行 `npm run test:e2e:vsix -- --vsix "${VSIX_PATH}"` 跑完整套 **14 项**真实 VS Code E2E 测试。
-4. **`release`（仅 `refs/tags/v*` 触发）**：
-   - 在构建与 Windows E2E 全部通过后，检出完整仓库历史（`fetch-depth: 0`），将 `autoit-lsp-go-vsix` 与 `autoit-lsp-server-packages` 下载至 `release-artifacts/`，并对 `.vsix` 与全部 6 份独立服务端压缩包生成 `SHA256SUMS.txt`。
-   - 从附注标签正文生成 `release-body.md`（若标签无多行说明，则自动回退提取 `CHANGELOG.md` 中对应的 `## [${VERSION}]` 章节）并附加 **Release Assets** 摘要，随后通过 `softprops/action-gh-release@v2` 发布 GitHub Release，附带 `autoit-lsp-go-${VERSION}.vsix`、全部 6 份 `autoit-lsp-${VERSION}-<os>-<arch>.{zip,tar.gz}` 独立服务端压缩包、`SHA256SUMS.txt`、发行说明正文以及自动生成的 Release Notes。
+4. **`release`（仅 `refs/tags/v*` 触发，`permissions: contents: write, actions: write`）**：
+   - 只要 `package` 与 `e2e-windows-vsix` 通过，即检出完整仓库历史（`fetch-depth: 0`）、下载 `autoit-lsp-go-vsix` 至 `release-artifacts/`，并从附注标签正文生成 `release-body.md`（若标签无多行说明，则自动回退提取 `CHANGELOG.md` 中对应的 `## [${VERSION}]` 章节）及 **Release Assets** 摘要表。
+   - 调用 `node .github/scripts/update-release-checksums.mjs --file release-body.md --init-markers --platform vsix --asset <vsix>`，在正文末尾生成 `## Checksums (SHA-256)` 章节，写入 VSIX 的 SHA-256 表格并预先种下 `windows`、`linux`、`macos` 三个空标记块。
+   - 立即通过 `softprops/action-gh-release@v2` 发布 GitHub Release，附带 `autoit-lsp-go-${VERSION}.vsix`、`release-body.md` 以及自动生成的 Release Notes。
+   - 发布完成后立即使用内置 `GITHUB_TOKEN` 通过 `gh workflow run <workflow> --repo "${GITHUB_REPOSITORY}" --ref "${TAG}" -f "tag=${TAG}"` 派发全部 3 个按平台服务端工作流（无需自定义 PAT、无需轮询，确保在 VSIX Release 已创建后再附加资产，每个工作流最多重试派发 3 次）。
+
+### 9.2 按平台独立服务端工作流（`workflow_dispatch`）
+
+三个目标操作系统各自拥有独立的工作流文件，均运行在 `ubuntu-latest` 上（`permissions: contents: write`，带按平台隔离的 `concurrency` 分组且 `cancel-in-progress: false`），直接产出裸可执行文件，不再额外打压缩包：
+
+| 工作流 | 裸可执行文件 | 校验步骤 | 工作流产物 |
+| :--- | :--- | :--- | :--- |
+| `.github/workflows/build-server-windows.yml`（`Build Standalone Server (Windows)`） | `autoit-lsp-<version>-windows-amd64.exe`、`autoit-lsp-<version>-windows-arm64.exe` | 校验 PE（`MZ`）文件头 | `autoit-lsp-server-windows` |
+| `.github/workflows/build-server-linux.yml`（`Build Standalone Server (Linux)`） | `autoit-lsp-<version>-linux-amd64`、`autoit-lsp-<version>-linux-arm64` | 校验 ELF 文件头 + `linux-amd64 --version` == `autoit-lsp <version>` 冒烟测试 | `autoit-lsp-server-linux` |
+| `.github/workflows/build-server-macos.yml`（`Build Standalone Server (macOS)`） | `autoit-lsp-<version>-darwin-amd64`、`autoit-lsp-<version>-darwin-arm64` | 校验 64 位 Mach-O 文件头 | `autoit-lsp-server-macos` |
+
+触发方式（`on: workflow_dispatch`，支持可选的 `tag` 输入参数）：
+- **Release 附加模式（传入 `v*` 标签，由 `build-vsix.yml` 自动派发，或手动触发以单独重构建/补传某一平台）**：检出 `refs/tags/<tag>`，确认目标 GitHub Release 已存在，通过 `gh release upload "${TAG}" ... --clobber` 直接上传该平台的裸可执行文件，再调用 `.github/scripts/update-release-checksums.mjs` 更新 Release 正文中对应平台的 SHA-256 表格。
+- **仅产物模式（在分支上留空 `tag` 手动触发）**：仅执行交叉编译、文件头校验并上传工作流产物，不改动任何 GitHub Release。
+
+### 9.3 Release 正文内联校验和（`.github/scripts/update-release-checksums.mjs`）
+
+SHA-256 校验值不再单独打包成附件文件，而是直接写入 GitHub Release 正文的 `## Checksums (SHA-256)` 章节，按平台分块以 GFM 表格（`| File | SHA-256 |`）呈现，每个表格外层由 HTML 注释标记包裹：
+
+- `<!-- sha256:vsix -->` ... `<!-- /sha256:vsix -->`（`### VS Code Extension (VSIX)`）
+- `<!-- sha256:windows -->` ... `<!-- /sha256:windows -->`（`### Standalone Server (Windows)`）
+- `<!-- sha256:linux -->` ... `<!-- /sha256:linux -->`（`### Standalone Server (Linux)`）
+- `<!-- sha256:macos -->` ... `<!-- /sha256:macos -->`（`### Standalone Server (macOS)`）
+
+`.github/scripts/update-release-checksums.mjs` 仅依赖 Node.js 原生内置模块（零外部依赖），采用“比较并重试（compare-and-retry）+ 平台初始错峰 + 写入后抖动确认”机制：先经 `gh release view --json body` 读取最新正文，仅替换目标平台的标记区块（并断言周围发行说明与其他平台区块逐字未变），经 `gh release edit --notes-file` 写回后再回读确认未被并发平台更新覆盖。同时支持 `--file <path>`（配合 `--init-markers`）用于 `build-vsix.yml` 本地初始化 `release-body.md` 以及离线单元测试。
 
 ---
 

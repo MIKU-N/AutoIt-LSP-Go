@@ -13,13 +13,14 @@ node_modules/**
 .git/**
 vsix-artifact/**
 release-artifacts/**
-server-packages/**
+server-bins/**
 release-body.md
 *.vsix
 tsconfig.json
 esbuild.config.mjs
 package-lock.json
 .gitignore
+.gitattributes
 bin/autoit-lsp
 *.log
 *.tmp

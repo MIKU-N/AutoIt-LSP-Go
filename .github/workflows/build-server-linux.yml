@@ -1,0 +1,191 @@
+name: Build Standalone Server (Linux)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.2.0) to attach Linux executables to; leave empty for artifact-only build'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-server-linux-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-linux:
+    name: Build Linux Server Executables (amd64 & arm64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve target ref and release tag
+        id: target
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG=""
+          if [[ -n "${INPUT_TAG}" ]]; then
+            TAG="${INPUT_TAG}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          fi
+
+          if [[ -n "${TAG}" ]]; then
+            if [[ ! "${TAG}" =~ ^v[0-9A-Za-z._+-]+$ ]]; then
+              echo "ERROR: invalid release tag '${TAG}' (expected v*)" >&2
+              exit 1
+            fi
+            CHECKOUT_REF="refs/tags/${TAG}"
+            ATTACH="true"
+          else
+            CHECKOUT_REF="${GITHUB_REF}"
+            ATTACH="false"
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "checkout_ref=${CHECKOUT_REF}" >> "$GITHUB_OUTPUT"
+          echo "attach=${ATTACH}" >> "$GITHUB_OUTPUT"
+          echo "Resolved target: tag='${TAG}' checkout_ref='${CHECKOUT_REF}' attach='${ATTACH}'"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.target.outputs.checkout_ref }}
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+          cache-dependency-path: server/go.mod
+
+      - name: Determine build version
+        id: version
+        shell: bash
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${TAG}" ]]; then
+            VERSION="${TAG#v}"
+          else
+            VERSION="$(node -p "require('./package.json').version")"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Resolved version: ${VERSION}"
+
+      - name: Build Linux standalone executables
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          rm -rf server-bins
+          mkdir -p server-bins
+          OUT_DIR="${PWD}/server-bins"
+
+          for goarch in amd64 arm64; do
+            out_bin="${OUT_DIR}/autoit-lsp-${VERSION}-linux-${goarch}"
+            (
+              cd server
+              GOOS=linux GOARCH="${goarch}" CGO_ENABLED=0 go build \
+                -trimpath \
+                -ldflags="-s -w -X main.version=${VERSION}" \
+                -o "${out_bin}" \
+                ./cmd/autoit-lsp
+            )
+            chmod 0755 "${out_bin}"
+          done
+
+          ls -lh server-bins/
+
+      - name: Verify Linux executables and smoke-test linux-amd64
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          for goarch in amd64 arm64; do
+            bin="server-bins/autoit-lsp-${VERSION}-linux-${goarch}"
+            test -s "${bin}"
+            test -x "${bin}"
+            magic="$(od -An -tx1 -N4 "${bin}" | tr -d ' \n')"
+            if [[ "${magic}" != "7f454c46" ]]; then
+              echo "ERROR: ${bin} does not have a valid ELF header (got '${magic}')" >&2
+              exit 1
+            fi
+          done
+
+          ACTUAL_VERSION="$("./server-bins/autoit-lsp-${VERSION}-linux-amd64" --version)"
+          EXPECTED_VERSION="autoit-lsp ${VERSION}"
+          echo "Standalone linux-amd64 binary version: ${ACTUAL_VERSION}"
+          if [[ "${ACTUAL_VERSION}" != "${EXPECTED_VERSION}" ]]; then
+            echo "ERROR: expected '${EXPECTED_VERSION}', got '${ACTUAL_VERSION}'" >&2
+            exit 1
+          fi
+
+          if command -v file >/dev/null 2>&1; then
+            file server-bins/autoit-lsp-"${VERSION}"-linux-*
+          fi
+          sha256sum server-bins/autoit-lsp-"${VERSION}"-linux-*
+
+      - name: Upload Linux server binaries artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: autoit-lsp-server-linux
+          path: server-bins/autoit-lsp-*-linux-*
+          if-no-files-found: error
+
+      - name: Verify GitHub Release exists
+        if: steps.target.outputs.attach == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.target.outputs.tag }}
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5; do
+            if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+              echo "Confirmed GitHub Release '${TAG}' exists."
+              exit 0
+            fi
+            echo "Waiting for GitHub Release '${TAG}' (attempt ${attempt}/5)..."
+            sleep 3
+          done
+          echo "ERROR: GitHub Release '${TAG}' not found. Ensure 'Build and Package VSIX' published the VSIX Release first." >&2
+          exit 1
+
+      - name: Upload Linux bare executables to GitHub Release
+        if: steps.target.outputs.attach == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.target.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh release upload "${TAG}" \
+            "server-bins/autoit-lsp-${VERSION}-linux-amd64" \
+            "server-bins/autoit-lsp-${VERSION}-linux-arm64" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --clobber
+
+      - name: Update inline Linux SHA-256 checksums in Release notes
+        if: steps.target.outputs.attach == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.target.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          node .github/scripts/update-release-checksums.mjs \
+            --repo "${GITHUB_REPOSITORY}" \
+            --tag "${TAG}" \
+            --platform linux \
+            --asset "server-bins/autoit-lsp-${VERSION}-linux-amd64" \
+            --asset "server-bins/autoit-lsp-${VERSION}-linux-arm64"

@@ -4,7 +4,7 @@ dist/
 bin/
 vsix-artifact/
 release-artifacts/
-server-packages/
+server-bins/
 release-body.md
 *.vsix
 

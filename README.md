@@ -24,9 +24,9 @@ An AutoIt3 LSP extension for VS Code, implemented in Go. Powered by a standalone
 
 3. Open any `.au3` file — the extension activates automatically on demand.
 
-**Standalone Server Packages (Optional):**
+**Standalone Server Executables (Optional):**
 
-[GitHub Releases](https://github.com/MIKU-N/AutoIt-LSP-Go/releases) also publishes standalone `autoit-lsp` server executable archives (`autoit-lsp-<version>-<os>-<arch>.{zip,tar.gz}`) for `windows`, `linux`, and `darwin` (`amd64` / `arm64`, each bundling `LICENSE` and `NOTICE`), together with `SHA256SUMS.txt`. Download the archive matching your platform if you want to run `autoit-lsp` standalone (`--stdio` LSP or `--dap` debugger) or point `autoit.lsp.path` to a custom native binary.
+[GitHub Releases](https://github.com/MIKU-N/AutoIt-LSP-Go/releases) also attaches standalone `autoit-lsp` bare executables directly (no archive extraction required) for Windows (`autoit-lsp-<version>-windows-{amd64,arm64}.exe`), Linux (`autoit-lsp-<version>-linux-{amd64,arm64}`), and macOS (`autoit-lsp-<version>-darwin-{amd64,arm64}`), with SHA-256 checksums listed inline in the GitHub Release notes (`## Checksums (SHA-256)`). Download the binary matching your platform (and run `chmod +x` on Linux/macOS) if you want to run `autoit-lsp` standalone (`--stdio` LSP or `--dap` debugger) or point `autoit.lsp.path` to a custom native binary.
 
 **Prerequisites:**
 

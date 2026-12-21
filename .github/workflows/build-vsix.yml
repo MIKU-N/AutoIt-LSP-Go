@@ -44,7 +44,7 @@ jobs:
         run: npm run check
 
   package:
-    name: Package VSIX and Server Archives
+    name: Package VSIX
     needs: test
     runs-on: ubuntu-latest
     steps:
@@ -67,6 +67,7 @@ jobs:
         id: version
         shell: bash
         run: |
+          set -euo pipefail
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VERSION="${GITHUB_REF_NAME#v}"
           else
@@ -80,6 +81,7 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
+          set -euo pipefail
           mkdir -p bin
           cd server
           GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build \
@@ -99,6 +101,7 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
+          set -euo pipefail
           npx @vscode/vsce package --out "autoit-lsp-go-${VERSION}.vsix"
 
       - name: Verify VSIX contents
@@ -126,103 +129,12 @@ jobs:
             echo "ERROR: docs/ directory must not be packaged in VSIX"
             exit 1
           fi
-          if grep -q "extension/server-packages/" <<< "${VSIX_LISTING}"; then
-            echo "ERROR: server-packages/ directory must not be packaged in VSIX"
+          if grep -q "extension/server-bins/" <<< "${VSIX_LISTING}"; then
+            echo "ERROR: server-bins/ directory must not be packaged in VSIX"
             exit 1
           fi
-
-      - name: Build standalone LSP/DAP server archives
-        shell: bash
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          rm -rf server-packages
-          mkdir -p server-packages
-          OUT_DIR="${PWD}/server-packages"
-          STAGE_ROOT="$(mktemp -d)"
-          trap 'rm -rf "${STAGE_ROOT}"' EXIT
-
-          targets=(
-            "windows amd64 autoit-lsp.exe zip"
-            "windows arm64 autoit-lsp.exe zip"
-            "linux amd64 autoit-lsp tar.gz"
-            "linux arm64 autoit-lsp tar.gz"
-            "darwin amd64 autoit-lsp tar.gz"
-            "darwin arm64 autoit-lsp tar.gz"
-          )
-
-          for entry in "${targets[@]}"; do
-            read -r goos goarch bin_name ext <<< "${entry}"
-            stage_dir="${STAGE_ROOT}/${goos}-${goarch}"
-            mkdir -p "${stage_dir}"
-            cp LICENSE NOTICE "${stage_dir}/"
-
-            if [[ "${goos}" == "windows" && "${goarch}" == "amd64" && -f bin/autoit-lsp.exe ]]; then
-              cp bin/autoit-lsp.exe "${stage_dir}/${bin_name}"
-            else
-              (
-                cd server
-                GOOS="${goos}" GOARCH="${goarch}" CGO_ENABLED=0 go build \
-                  -trimpath \
-                  -ldflags="-s -w -X main.version=${VERSION}" \
-                  -o "${stage_dir}/${bin_name}" \
-                  ./cmd/autoit-lsp
-              )
-            fi
-
-            archive="autoit-lsp-${VERSION}-${goos}-${goarch}.${ext}"
-            if [[ "${ext}" == "zip" ]]; then
-              (cd "${stage_dir}" && zip -q "${OUT_DIR}/${archive}" "${bin_name}" LICENSE NOTICE)
-            else
-              chmod 0755 "${stage_dir}/${bin_name}"
-              tar -C "${stage_dir}" -czf "${OUT_DIR}/${archive}" "${bin_name}" LICENSE NOTICE
-            fi
-          done
-
-          ls -lh server-packages/
-
-      - name: Verify standalone server archives and smoke-test linux-amd64
-        shell: bash
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          SMOKE_DIR="$(mktemp -d)"
-          trap 'rm -rf "${SMOKE_DIR}"' EXIT
-
-          targets=(
-            "windows amd64 autoit-lsp.exe zip"
-            "windows arm64 autoit-lsp.exe zip"
-            "linux amd64 autoit-lsp tar.gz"
-            "linux arm64 autoit-lsp tar.gz"
-            "darwin amd64 autoit-lsp tar.gz"
-            "darwin arm64 autoit-lsp tar.gz"
-          )
-
-          for entry in "${targets[@]}"; do
-            read -r goos goarch bin_name ext <<< "${entry}"
-            archive="server-packages/autoit-lsp-${VERSION}-${goos}-${goarch}.${ext}"
-            test -s "${archive}"
-            if [[ "${ext}" == "zip" ]]; then
-              listing="$(unzip -Z1 "${archive}")"
-            else
-              listing="$(tar -tzf "${archive}")"
-            fi
-            grep -qx "${bin_name}" <<< "${listing}"
-            grep -qx "LICENSE" <<< "${listing}"
-            grep -qx "NOTICE" <<< "${listing}"
-          done
-
-          tar -xzf "server-packages/autoit-lsp-${VERSION}-linux-amd64.tar.gz" -C "${SMOKE_DIR}"
-          test -x "${SMOKE_DIR}/autoit-lsp"
-          test -s "${SMOKE_DIR}/LICENSE"
-          test -s "${SMOKE_DIR}/NOTICE"
-          ACTUAL_VERSION="$("${SMOKE_DIR}/autoit-lsp" --version)"
-          EXPECTED_VERSION="autoit-lsp ${VERSION}"
-          echo "Standalone linux-amd64 binary version: ${ACTUAL_VERSION}"
-          if [[ "${ACTUAL_VERSION}" != "${EXPECTED_VERSION}" ]]; then
-            echo "ERROR: expected '${EXPECTED_VERSION}', got '${ACTUAL_VERSION}'" >&2
+          if grep -q "extension/\.github/" <<< "${VSIX_LISTING}"; then
+            echo "ERROR: .github/ directory must not be packaged in VSIX"
             exit 1
           fi
 
@@ -231,13 +143,6 @@ jobs:
         with:
           name: autoit-lsp-go-vsix
           path: autoit-lsp-go-*.vsix
-          if-no-files-found: error
-
-      - name: Upload standalone server packages artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: autoit-lsp-server-packages
-          path: server-packages/*
           if-no-files-found: error
 
   e2e-windows-vsix:
@@ -448,6 +353,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -460,28 +366,13 @@ jobs:
           name: autoit-lsp-go-vsix
           path: release-artifacts
 
-      - name: Download standalone server packages artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: autoit-lsp-server-packages
-          path: release-artifacts
-
-      - name: Generate SHA256SUMS.txt
-        shell: bash
-        run: |
-          set -euo pipefail
-          (
-            cd release-artifacts
-            LC_ALL=C sha256sum *.vsix *.zip *.tar.gz > SHA256SUMS.txt
-            sha256sum -c SHA256SUMS.txt
-            cat SHA256SUMS.txt
-          )
-
-      - name: Generate release notes body
+      - name: Generate release notes body with inline VSIX SHA-256
         shell: bash
         run: |
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
+          VSIX_PATH="release-artifacts/autoit-lsp-go-${VERSION}.vsix"
+          test -s "${VSIX_PATH}"
 
           TAG_BODY=""
           if [[ "$(git cat-file -t "refs/tags/${GITHUB_REF_NAME}" 2>/dev/null || true)" == "tag" ]]; then
@@ -531,11 +422,16 @@ jobs:
             printf '| Asset | Contents & Usage |\n'
             printf '| --- | --- |\n'
             printf '| `autoit-lsp-go-%s.vsix` | VS Code extension package (bundles Windows `amd64` `autoit-lsp.exe`, `LICENSE`, and `NOTICE`). Install via `code --install-extension autoit-lsp-go-%s.vsix`. |\n' "${VERSION}" "${VERSION}"
-            printf '| `autoit-lsp-%s-windows-{amd64,arm64}.zip` | Standalone Windows `autoit-lsp.exe` (`--stdio` LSP & `--dap` debugger) + `LICENSE` + `NOTICE`. |\n' "${VERSION}"
-            printf '| `autoit-lsp-%s-linux-{amd64,arm64}.tar.gz` | Standalone Linux `autoit-lsp` (`--stdio` LSP & `--dap` debugger) + `LICENSE` + `NOTICE`. |\n' "${VERSION}"
-            printf '| `autoit-lsp-%s-darwin-{amd64,arm64}.tar.gz` | Standalone macOS `autoit-lsp` (`--stdio` LSP & `--dap` debugger) + `LICENSE` + `NOTICE`. |\n' "${VERSION}"
-            printf '| `SHA256SUMS.txt` | SHA-256 checksums for all `.vsix`, `.zip`, and `.tar.gz` release assets. |\n'
+            printf '| `autoit-lsp-%s-windows-{amd64,arm64}.exe` | Standalone Windows `autoit-lsp` executables (`--stdio` LSP & `--dap` debugger), attached by `build-server-windows.yml`. |\n' "${VERSION}"
+            printf '| `autoit-lsp-%s-linux-{amd64,arm64}` | Standalone Linux `autoit-lsp` executables (`--stdio` LSP & `--dap` debugger), attached by `build-server-linux.yml`. |\n' "${VERSION}"
+            printf '| `autoit-lsp-%s-darwin-{amd64,arm64}` | Standalone macOS `autoit-lsp` executables (`--stdio` LSP & `--dap` debugger), attached by `build-server-macos.yml`. |\n' "${VERSION}"
           } > release-body.md
+
+          node .github/scripts/update-release-checksums.mjs \
+            --file release-body.md \
+            --init-markers \
+            --platform vsix \
+            --asset "${VSIX_PATH}"
 
           test -s release-body.md
           cat release-body.md
@@ -546,9 +442,35 @@ jobs:
           name: "AutoIt LSP (Go) ${{ github.ref_name }}"
           body_path: release-body.md
           files: |
-            release-artifacts/*.vsix
-            release-artifacts/autoit-lsp-*.zip
-            release-artifacts/autoit-lsp-*.tar.gz
-            release-artifacts/SHA256SUMS.txt
+            release-artifacts/autoit-lsp-go-*.vsix
           fail_on_unmatched_files: true
           generate_release_notes: true
+
+      - name: Trigger standalone server workflows
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          FAILED=0
+          for wf in \
+            build-server-windows.yml \
+            build-server-linux.yml \
+            build-server-macos.yml; do
+            echo "Dispatching ${wf} for tag ${TAG}..."
+            ok=0
+            for attempt in 1 2 3; do
+              if gh workflow run "${wf}" --repo "${GITHUB_REPOSITORY}" --ref "${TAG}" -f "tag=${TAG}"; then
+                ok=1
+                break
+              fi
+              echo "WARN: failed to dispatch ${wf} (attempt ${attempt}/3), retrying..." >&2
+              sleep $((attempt * 2))
+            done
+            if (( ok == 0 )); then
+              echo "ERROR: could not dispatch ${wf} for tag ${TAG}" >&2
+              FAILED=1
+            fi
+          done
+          exit "${FAILED}"

@@ -83,6 +83,7 @@ AutoIt LSP (Go) 采用 **轻量级 VS Code 客户端 + 独立单二进制 Go 1.2
   - 所有 **Notification**（如 `textDocument/didOpen`、`didChange`、`didSave`、`didClose`、`didChangeConfiguration`）在读取循环中**严格串行处理**，确保增量文档变更与状态更新的因果顺序。
   - 所有 **Request**（如补全、悬停、跳转、查找引用、重命名）在独立 goroutine 中**并发执行**，并绑定可取消的 `context.Context`，完整响应客户端发出的 `$/cancelRequest`（通过规范化 JSON-RPC ID 匹配数值和字符串 ID）。
 - **增量文本同步**：声明 `PositionEncoding: "utf-16"` 与 `TextDocumentSyncKind.Incremental`，按 UTF-16 范围精准应用局部编辑。
+- **结构化服务端日志（`window/logMessage`）**：在已连接 LSP 会话期间，`Server.logAt` 通过标准 `window/logMessage` 通知输出日志（映射 `MessageTypeError = 1`、`MessageTypeWarning = 2`、`MessageTypeInfo = 3`、`MessageTypeLog = 4` 与 LSP 3.18 的 `MessageTypeDebug = 5`），使 `vscode-languageclient@12.0.0` 的 `LogOutputChannel` 准确显示 `[error]`/`[warning]`/`[info]`/`[debug]` 级别，既无重复时间戳/级别前缀，也避免经 `stderr` 输出的 `INFO`/`WARN`/`DEBUG` 消息被客户端误标为 `[error]`。仅当启用 `--log-file`（`Options.LogToFile`）、尚未连接（`conn == nil`）或错误通知发送失败时才写入 `s.logger`（`main.go` 中的致命传输错误继续写入 `stderr`）。
 
 ---
 
@@ -209,13 +210,13 @@ VS Code Debug UI (含 Function CodeLens 与快捷断点命令)
    │ stdio (DAP 1.x / Content-Length)
    ▼
 autoit-lsp.exe --dap (server/internal/dap/)
-   ├─ instrument.go + sourcemap.go  ──► 临时 ShadowDir (UTF-8 BOM)
+   ├─ instrument.go + sourcemap.go  ──► ShadowDir (%ProgramData% / Temp, UTF-8 BOM, 跨用户 ACL)
    │   (含 entryFunction 入口框架)       f1_main.au3, f2_lib.au3, __au3dap_runtime.au3
    ├─ proc_windows.go               ──► AutoIt3.exe / AutoIt3_x64.exe (/ErrorStdOut)
    │                                    或 ShellExecuteW("runas")
    └─ ipc_windows.go (Named Pipe)   ◄──► \\.\pipe\autoit-dap-<token> (UTF-8 NDJSON)
-      保护 DACL: 当前用户 + Administrators
-      支持普通进程 A ──► 提权进程 B 无缝会话交接
+      保护 DACL: SY/BA/当前用户 (GA) + AU (GRGW), PIPE_REJECT_REMOTE_CLIENTS
+      支持进程 A ──► 提权 / 跨用户进程 B 无缝会话交接
 ```
 
 ### 8.1 单二进制 `--dap` 模式与 DAP 会话状态机（`protocol.go`, `session.go`, `proc_*.go`）
@@ -231,9 +232,9 @@ autoit-lsp.exe --dap (server/internal/dap/)
 
 ### 8.2 Token/语句感知源码插桩与 Source Map（`instrument.go`, `sourcemap.go`）
 
-- **递归 `#include` 影子目录与 UTF-8 BOM**：
-  - 两遍式插桩器直接复用 `lexer.Lex`、`parser.Parse` 与 `workspace.ResolveInclude`/`CanonicalPath`，从入口脚本递归遍历依赖树（安全处理循环 `#include`）并在独立临时 `ShadowDir` 中生成 `f1_<name>.au3`、`f2_<name>.au3` 等影子文件。
-  - 当 `justMyCode: true` 时自动跳过 AutoIt3 标准库 `Include\` 目录文件，同时保留原始 `#include <...>` 与 `#include-once` 语义；同步扫描入口及被包含文件中的 `#RequireAdmin` 与 `#AutoIt3Wrapper_UseX64`。
+- **递归 `#include` 影子目录、跨用户 ACL 与 UTF-8 BOM**：
+  - 两遍式插桩器直接复用 `lexer.Lex`、`parser.Parse` 与 `workspace.ResolveInclude`/`CanonicalPath`，从入口脚本递归遍历依赖树（安全处理循环 `#include`）并在独立单会话 `ShadowDir` 中生成 `f1_<name>.au3`、`f2_<name>.au3` 等影子文件。当启用提权跟踪（`followElevation`、`runAsAdmin`、`expectElevation` 或 `#RequireAdmin`）时，Windows 上的 `createShadowDir` 优先在 `%ProgramData%\autoit-dap-*` 下创建目录（不可用时回退至 `os.MkdirTemp`），并在写入文件前通过 `windows.SetNamedSecurityInfo` 应用受保护可继承 DACL（`D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;<userSID>)(A;OICI;GRGX;;;AU)`），确保跨用户提权或非管理员进程无需穿越原用户私有配置目录即可读取影子脚本。
+  - 当 `justMyCode: true` 时自动跳过 AutoIt3 标准库 `Include\` 目录文件，同时保留原始 `#include <...>` 与 `#include-once` 语义——用户 `#include` 文件（包括经 `HKCU` `UserIncludeDirs` 解析的文件）仍会写入影子目录，避免跨用户进程无法读取原用户 `HKCU` 包含目录——并同步扫描入口及被包含文件中的 `#RequireAdmin` 与 `#AutoIt3Wrapper_UseX64`。
   - 透明解码 UTF-8 / UTF-16LE / UTF-16BE 输入源码，并将**所有影子 `.au3` 文件及 `__au3dap_runtime.au3` 统一写入 UTF-8 BOM（`0xEF 0xBB 0xBF`）**，确保 `AutoIt3.exe` 准确解析中文及各类 Unicode 字符串。
 - **源码语义保真与控制流安全**：
   - **宏重写（严格避开字符串与注释）**：将 `@ScriptDir`、`@ScriptFullPath`、`@ScriptName` 改写为原始入口脚本的路径与名称，将 `@ScriptLineNumber` 改写为原始 1-based 行号字面量，防止脚本因运行在临时目录而行为偏移。
@@ -266,13 +267,13 @@ autoit-lsp.exe --dap (server/internal/dap/)
 
 ### 8.5 Win32 Named Pipe IPC 与零端口冲突安全模型（`ipc.go`, `ipc_windows.go`, `ipc_other.go`）
 
-- **零 TCP 端口冲突**：Windows 下使用重叠 I/O Win32 Named Pipe `\\.\pipe\autoit-dap-<token>`（`PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED`、`PIPE_UNLIMITED_INSTANCES`），避免端口占用与 Windows Defender 防火墙弹窗，同时支持顺序与重叠多连接以服务提权交接，并通过读写锁（`acceptMu`）严格保护 `Accept()` 与 `Close()` 期间的 Win32 句柄与安全描述符生命周期。
-- **跨完整性级别 DACL + 会话令牌校验**：通过 `windows.SecurityDescriptorFromString("D:P(A;;GA;;;BA)(A;;GA;;;<userSID>)")` 构造受保护 DACL，严格仅向当前用户 SID 与 `BUILTIN\Administrators`（`BA`）授予访问权限——既允许高完整性（High）提权进程平滑连接中完整性（Medium）的 Go DAP 服务端，又隔离同一台机器上的其他用户；每个新连接还必须在首条 `hello` 帧中通过常量时间比对验证随机生成的 `sessionToken`。
+- **零 TCP 端口冲突**：Windows 下使用重叠 I/O Win32 Named Pipe `\\.\pipe\autoit-dap-<token>`（`PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED`、`FILE_FLAG_FIRST_PIPE_INSTANCE`、`PIPE_REJECT_REMOTE_CLIENTS`、`PIPE_UNLIMITED_INSTANCES`），避免端口占用与 Windows Defender 防火墙弹窗，同时支持顺序与重叠多连接以服务提权交接，并通过读写锁（`acceptMu`）严格保护 `Accept()` 与 `Close()` 期间的 Win32 句柄与安全描述符生命周期。
+- **跨完整性级别 / 跨用户 DACL + 会话令牌校验**：通过 `windows.SecurityDescriptorFromString("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;<userSID>)(A;;GRGW;;;AU)")` 构造受保护 DACL，向 `SYSTEM`（`SY`）、`BUILTIN\Administrators`（`BA`）与当前用户 SID 授予完全访问权限，同时仅向 `Authenticated Users`（`AU`）授予客户端读写权限（`GRGW`）——既允许高完整性（High）提权进程（含 Over-the-Shoulder UAC 管理员账号）以及非管理员跨用户进程（`"runasuser"` / `RunAs`）在本机连入中完整性（Medium）的 Go DAP 服务端，又借助 `PIPE_REJECT_REMOTE_CLIENTS`、`FILE_FLAG_FIRST_PIPE_INSTANCE`、128 位密码学随机管道名以及首条 `hello` 帧中的常量时间 `sessionToken` 校验（同时上报 `"user": @UserName`）严格保障本机隔离与单会话鉴权。
 - **跨平台可测性**：非 Windows 平台（`ipc_other.go`）基于 Unix 域套接字（回退回环 TCP）实现相同的 `IPCServer` 接口，使完整的 DAP 生命周期、单函数自动停顿与提权交接测试可在 Linux CI 中稳定运行。
 
 ### 8.6 `#RequireAdmin`、动态提权交接、`ConsoleWrite` 镜像与 Windows UAC 边界
 
 - **`#RequireAdmin` 与初始提权交接**：当初始进程 A 在发送 `hello` 之前就退出，且满足 `HasRequireAdmin || expectElevation || runAsAdmin` 时，会话不会终止，而是向调试控制台输出等待提示并在 `elevationTimeoutMs`（默认 `60000` ms）窗口内等待提权后的进程 B 携带同一 `sessionToken` 连入，连入后立即重同步全部断点与配置并无缝继续调试。
-- **动态 `ShellExecute("runas")` 交接**：开启 `followElevation`（默认 `true`）时，插桩器将直接调用 `ShellExecute` / `ShellExecuteWait` 改写为 `__au3dap_ShellExecute` / `__au3dap_ShellExecuteWait`（自动忽略 `$obj.*` 方法调用）：检测到 `"runas"` 提权动词且目标为原入口脚本时，先经管道发送 `{"type":"elevating"}` 并将启动目标重定向到影子入口 `$__au3dap_ShadowEntry`，待进程 B 连入（包括进程 A 尚未完全退出时的重叠连接场景）后原子切换活动连接并重同步断点。
+- **动态 `ShellExecute("runas" / "runasuser")` 与 `RunAs`/`RunAsWait` 跨用户交接**：开启 `followElevation`（默认 `true`）时，插桩器将直接调用 `ShellExecute`、`ShellExecuteWait`、`RunAs` 与 `RunAsWait` 改写为 `__au3dap_ShellExecute`、`__au3dap_ShellExecuteWait`、`__au3dap_RunAs` 与 `__au3dap_RunAsWait`（自动忽略 `$obj.*` 方法调用）：检测到 `"runas"`、`"runasuser"` 或 `RunAs`/`RunAsWait` 的目标为原入口脚本（支持 `/` 与 `\` 路径分隔符归一化、`@ScriptName` / `.\@ScriptName` 搭配匹配或空 `WorkingDir`、`/AutoIt3ExecuteScript` 以及带引号/不带引号路径）时，先经管道发送 `{"type":"elevating"}` 并将启动目标重定向到影子入口 `$__au3dap_ShadowEntry`；若拉起调用失败（例如 UAC 被取消或拒绝），运行时立即发送 `{"type":"elevate_failed","pid":@AutoItPID,"error":@error}`（完整保留 `@error`/`@extended`），使会话即时取消提权等待计时器而无需空等 60 秒。管道客户端提供 `15000ms` 重试窗口以适应较慢的跨用户配置文件加载；待进程 B 连入（包括进程 A 尚未完全退出时的重叠连接场景）后原子切换活动连接、根据 `hello` 帧中的 `"user": @UserName` 追踪 `activeUser` 以清晰记录跨用户交接日志，并重同步断点。
 - **`ConsoleWrite` / `ConsoleWriteError` 镜像**：直接调用包装为 `__au3dap_ConsoleWrite` / `__au3dap_ConsoleWriteError`，在管道已连接时**仅经 Named Pipe 以纯 UTF-8 转发**（断连时回退原生函数），返回原始字符长度并保留 `@error`/`@extended`。这既避免了普通进程 A 与 stdout 重复输出，又让脱离了父进程 stdout 句柄的提权进程 B 依然能将所有 `ConsoleWrite` 实时送回 VS Code 调试控制台，同时 `/ErrorStdOut` 报错继续通过 stdout/stderr 经 `SourceMap.RemapErrorLine` 精准映射。
 - **Windows UAC 权限硬边界与协作终止**：收到 `terminate` 或 `disconnect` 时，服务端优先向当前活动连接（包括已提权的高完整性进程 B）发送 `{"cmd":"terminate"}` 并给予 2 秒退出宽限期，从而在无需管理员权限的前提下优雅结束提权脚本；若脚本无响应再回退到 `taskkill /PID <pid> /T /F`，并在 `OpenProcess(PROCESS_TERMINATE)` 遇到 `ERROR_ACCESS_DENIED`（中完整性进程受 Windows UAC/UIPI 限制无法强杀卡死的高完整性进程）时输出明确指引，同时清理临时 `ShadowDir` 后发送 `terminated` 事件。

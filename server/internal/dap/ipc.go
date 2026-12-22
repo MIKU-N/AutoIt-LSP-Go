@@ -56,11 +56,18 @@ type ipcHelloMsg struct {
 	Token    string `json:"token"`
 	PID      int    `json:"pid"`
 	Elevated bool   `json:"elevated"`
+	User     string `json:"user,omitempty"`
 }
 
 type ipcElevatingMsg struct {
 	Type string `json:"type"`
 	PID  int    `json:"pid"`
+}
+
+type ipcElevateFailedMsg struct {
+	Type  string `json:"type"`
+	PID   int    `json:"pid"`
+	Error int    `json:"error"`
 }
 
 type ipcStackFrame struct {

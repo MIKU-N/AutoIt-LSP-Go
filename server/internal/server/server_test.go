@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,6 +40,10 @@ type lspTestHarness struct {
 	diagQueues map[string][]protocol.PublishDiagnosticsParams
 	diagNotify chan struct{}
 
+	logMu     sync.Mutex
+	logMsgs   []protocol.LogMessageParams
+	logNotify chan struct{}
+
 	serveDone chan error
 	readDone  chan struct{}
 	closed    bool
@@ -66,6 +71,7 @@ func newTestHarness(t *testing.T, opts Options) *lspTestHarness {
 		pending:    make(map[string]chan protocol.Message),
 		diagQueues: make(map[string][]protocol.PublishDiagnosticsParams),
 		diagNotify: make(chan struct{}, 1),
+		logNotify:  make(chan struct{}, 1),
 		serveDone:  make(chan error, 1),
 		readDone:   make(chan struct{}),
 	}
@@ -98,7 +104,8 @@ func (h *lspTestHarness) readLoop() {
 			continue
 		}
 		if msg.Method != "" && len(bytes.TrimSpace(msg.ID)) == 0 {
-			if msg.Method == "textDocument/publishDiagnostics" {
+			switch msg.Method {
+			case "textDocument/publishDiagnostics":
 				var p protocol.PublishDiagnosticsParams
 				if err := json.Unmarshal(msg.Params, &p); err == nil {
 					ck := workspace.CanonicalURI(p.URI)
@@ -107,6 +114,17 @@ func (h *lspTestHarness) readLoop() {
 					h.diagMu.Unlock()
 					select {
 					case h.diagNotify <- struct{}{}:
+					default:
+					}
+				}
+			case "window/logMessage":
+				var p protocol.LogMessageParams
+				if err := json.Unmarshal(msg.Params, &p); err == nil {
+					h.logMu.Lock()
+					h.logMsgs = append(h.logMsgs, p)
+					h.logMu.Unlock()
+					select {
+					case h.logNotify <- struct{}{}:
 					default:
 					}
 				}
@@ -293,6 +311,35 @@ func (h *lspTestHarness) waitDiagnostics(uri protocol.DocumentURI, timeout time.
 			return protocol.PublishDiagnosticsParams{}
 		}
 	}
+}
+
+func (h *lspTestHarness) waitLogMessage(timeout time.Duration, pred func(protocol.LogMessageParams) bool) protocol.LogMessageParams {
+	h.t.Helper()
+	deadline := time.After(timeout)
+	for {
+		h.logMu.Lock()
+		for _, m := range h.logMsgs {
+			if pred == nil || pred(m) {
+				h.logMu.Unlock()
+				return m
+			}
+		}
+		snapshot := append([]protocol.LogMessageParams(nil), h.logMsgs...)
+		h.logMu.Unlock()
+
+		select {
+		case <-h.logNotify:
+		case <-deadline:
+			h.t.Fatalf("timed out waiting for matching window/logMessage (received=%+v)", snapshot)
+			return protocol.LogMessageParams{}
+		}
+	}
+}
+
+func (h *lspTestHarness) allLogMessages() []protocol.LogMessageParams {
+	h.logMu.Lock()
+	defer h.logMu.Unlock()
+	return append([]protocol.LogMessageParams(nil), h.logMsgs...)
 }
 
 func (h *lspTestHarness) closeClean() {
@@ -1394,4 +1441,221 @@ func TestVSCodeClientCompatibility(t *testing.T) {
 	if cfg.LSP.LogLevel != "debug" {
 		t.Fatalf("expected partial didChangeConfiguration to apply logLevel=debug, got %q", cfg.LSP.LogLevel)
 	}
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+type errWriter struct {
+	err error
+}
+
+func (w errWriter) Write([]byte) (int, error) {
+	return 0, w.err
+}
+
+func TestWindowLogMessageAndStderrSuppression(t *testing.T) {
+	t.Run("connected without log file emits window/logMessage and writes nothing to stderr", func(t *testing.T) {
+		var stderrBuf syncBuffer
+		logger := log.New(&stderrBuf, "[autoit-lsp] ", log.LstdFlags)
+
+		h := newTestHarness(t, Options{
+			Version:   "0.2.1",
+			Logger:    logger,
+			LogToFile: false,
+		})
+		h.initialize("", map[string]any{
+			"enableDiagnostics": false,
+			"workspace":         map[string]any{"enableBackgroundIndex": false},
+			"lsp":               map[string]any{"logLevel": "info"},
+		})
+
+		// Initialize emits an Info window/logMessage without redundant INFO tag or timestamp.
+		initLog := h.waitLogMessage(3*time.Second, func(m protocol.LogMessageParams) bool {
+			return strings.Contains(m.Message, "initialized autoit-lsp v0.2.1")
+		})
+		if initLog.Type != protocol.MessageTypeInfo {
+			t.Fatalf("expected MessageTypeInfo (%d) for initialize log, got %d (%+v)", protocol.MessageTypeInfo, initLog.Type, initLog)
+		}
+		if strings.HasPrefix(initLog.Message, "INFO ") || strings.Contains(initLog.Message, "[autoit-lsp]") {
+			t.Fatalf("expected clean window/logMessage without logger prefix/tag, got %q", initLog.Message)
+		}
+
+		// Debug is suppressed while logLevel is "info".
+		h.srv.logDebug("suppressed debug line")
+
+		// Switch logLevel to debug via didChangeConfiguration and emit all levels.
+		h.notify("workspace/didChangeConfiguration", protocol.DidChangeConfigurationParams{
+			Settings: json.RawMessage(`{"autoit":{"lsp":{"logLevel":"debug"}}}`),
+		})
+		cfgDebug := h.waitLogMessage(3*time.Second, func(m protocol.LogMessageParams) bool {
+			return strings.Contains(m.Message, "configuration updated")
+		})
+		if cfgDebug.Type != protocol.MessageTypeDebug {
+			t.Fatalf("expected MessageTypeDebug (%d) for config debug log, got %d (%+v)", protocol.MessageTypeDebug, cfgDebug.Type, cfgDebug)
+		}
+
+		h.srv.logError("sample error %d", 1)
+		h.srv.logWarn("sample warn %d", 2)
+		h.srv.logInfo("sample info %d", 3)
+		h.srv.logDebug("sample debug %d", 4)
+
+		cases := []struct {
+			needle   string
+			wantType protocol.MessageType
+		}{
+			{"sample error 1", protocol.MessageTypeError},
+			{"sample warn 2", protocol.MessageTypeWarning},
+			{"sample info 3", protocol.MessageTypeInfo},
+			{"sample debug 4", protocol.MessageTypeDebug},
+		}
+		for _, tc := range cases {
+			got := h.waitLogMessage(3*time.Second, func(m protocol.LogMessageParams) bool {
+				return m.Message == tc.needle
+			})
+			if got.Type != tc.wantType {
+				t.Fatalf("message %q: expected MessageType %d, got %d", tc.needle, tc.wantType, got.Type)
+			}
+		}
+
+		// Verify suppressed debug message never appeared.
+		for _, m := range h.allLogMessages() {
+			if strings.Contains(m.Message, "suppressed debug line") {
+				t.Fatalf("unexpected suppressed debug message in window/logMessage: %+v", m)
+			}
+		}
+
+		// Shutdown also logs at Info level via window/logMessage.
+		h.closeClean()
+		shutLog := h.waitLogMessage(3*time.Second, func(m protocol.LogMessageParams) bool {
+			return strings.Contains(m.Message, "shutdown requested")
+		})
+		if shutLog.Type != protocol.MessageTypeInfo {
+			t.Fatalf("expected MessageTypeInfo (%d) for shutdown log, got %d", protocol.MessageTypeInfo, shutLog.Type)
+		}
+
+		if got := stderrBuf.String(); got != "" {
+			t.Fatalf("expected ZERO bytes written to stderr logger while connected (LogToFile=false), got %q", got)
+		}
+	})
+
+	t.Run("connected with LogToFile=true writes both file logger and window/logMessage", func(t *testing.T) {
+		var fileBuf syncBuffer
+		logger := log.New(&fileBuf, "[autoit-lsp] ", log.LstdFlags)
+
+		h := newTestHarness(t, Options{
+			Version:   "0.2.1",
+			Logger:    logger,
+			LogToFile: true,
+		})
+		h.initialize("", map[string]any{
+			"enableDiagnostics": false,
+			"workspace":         map[string]any{"enableBackgroundIndex": false},
+			"lsp":               map[string]any{"logLevel": "debug"},
+		})
+
+		h.srv.logError("file-and-lsp error")
+		h.srv.logWarn("file-and-lsp warn")
+		h.srv.logInfo("file-and-lsp info")
+		h.srv.logDebug("file-and-lsp debug")
+
+		for _, tc := range []struct {
+			msg      string
+			wantType protocol.MessageType
+			fileTag  string
+		}{
+			{"file-and-lsp error", protocol.MessageTypeError, "ERROR file-and-lsp error"},
+			{"file-and-lsp warn", protocol.MessageTypeWarning, "WARN file-and-lsp warn"},
+			{"file-and-lsp info", protocol.MessageTypeInfo, "INFO file-and-lsp info"},
+			{"file-and-lsp debug", protocol.MessageTypeDebug, "DEBUG file-and-lsp debug"},
+		} {
+			got := h.waitLogMessage(3*time.Second, func(m protocol.LogMessageParams) bool {
+				return m.Message == tc.msg
+			})
+			if got.Type != tc.wantType {
+				t.Fatalf("message %q: expected MessageType %d, got %d", tc.msg, tc.wantType, got.Type)
+			}
+			if !strings.Contains(fileBuf.String(), tc.fileTag) {
+				t.Fatalf("expected file logger to contain %q, got %q", tc.fileTag, fileBuf.String())
+			}
+		}
+	})
+
+	t.Run("detached server (conn == nil) falls back cleanly to logger", func(t *testing.T) {
+		var fallbackBuf syncBuffer
+		logger := log.New(&fallbackBuf, "[autoit-lsp] ", 0)
+
+		srv := New(Options{
+			Version:   "0.2.1",
+			Logger:    logger,
+			LogToFile: false,
+		})
+		defer srv.Close()
+
+		srv.stateMu.Lock()
+		srv.logLvl = logLevelDebug
+		srv.stateMu.Unlock()
+
+		srv.logError("detached error")
+		srv.logWarn("detached warn")
+		srv.logInfo("detached info")
+		srv.logDebug("detached debug")
+
+		out := fallbackBuf.String()
+		for _, want := range []string{
+			"ERROR detached error",
+			"WARN detached warn",
+			"INFO detached info",
+			"DEBUG detached debug",
+		} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("expected detached logger fallback to contain %q, got %q", want, out)
+			}
+		}
+	})
+
+	t.Run("broken LSP transport keeps INFO/WARN/DEBUG off stderr and preserves ERROR", func(t *testing.T) {
+		var stderrBuf syncBuffer
+		logger := log.New(&stderrBuf, "[autoit-lsp] ", 0)
+
+		srv := New(Options{
+			Version:   "0.2.1",
+			Logger:    logger,
+			LogToFile: false,
+		})
+		defer srv.Close()
+
+		brokenConn := protocol.NewConn(bytes.NewReader(nil), errWriter{err: io.ErrClosedPipe}, srv)
+		srv.AttachConn(brokenConn)
+
+		srv.stateMu.Lock()
+		srv.logLvl = logLevelDebug
+		srv.stateMu.Unlock()
+
+		srv.logInfo("lost info")
+		srv.logWarn("lost warn")
+		srv.logDebug("lost debug")
+		if got := stderrBuf.String(); got != "" {
+			t.Fatalf("expected INFO/WARN/DEBUG never to leak to stderr even on write failure, got %q", got)
+		}
+
+		srv.logError("critical transport failure")
+		if got := stderrBuf.String(); !strings.Contains(got, "ERROR critical transport failure") {
+			t.Fatalf("expected ERROR to fall back to stderr when window/logMessage fails, got %q", got)
+		}
+	})
 }

@@ -96,7 +96,7 @@ mkdir -p bin
 cd server
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build \
   -trimpath \
-  -ldflags="-s -w -X main.version=0.2.1" \
+  -ldflags="-s -w -X main.version=0.2.2" \
   -o ../bin/autoit-lsp.exe \
   ./cmd/autoit-lsp
 ```
@@ -117,7 +117,7 @@ go build -o ../bin/autoit-lsp ./cmd/autoit-lsp
 
 | 参数 | 说明 |
 | :--- | :--- |
-| `--version` | 输出版本号（例如 `autoit-lsp 0.2.1`）并退出 |
+| `--version` | 输出版本号（例如 `autoit-lsp 0.2.2`）并退出 |
 | `--stdio` | 显式声明以 LSP 模式使用 stdio 传输（默认模式） |
 | `--dap` | 以 Debug Adapter Protocol（DAP 1.x）模式运行交互式调试适配器（通过 stdio 通信，可配合 `--log-file`） |
 | `--log-file <path>` | 将服务端日志追加写入指定文件（默认输出至 `stderr`，LSP 模式下由 VS Code `AutoIt LSP (Go)` 输出面板承接） |
@@ -161,7 +161,7 @@ npx @vscode/vsce ls
 
 # 构建客户端并生成 .vsix 安装包
 npm run build
-npx @vscode/vsce package --out autoit-lsp-go-0.2.1.vsix
+npx @vscode/vsce package --out autoit-lsp-go-0.2.2.vsix
 ```
 
 > 也可以直接运行 `npm run package`（等价于 `npm run build && vsce package`）。
@@ -173,7 +173,7 @@ npx @vscode/vsce package --out autoit-lsp-go-0.2.1.vsix
 本地安装验证：
 
 ```bash
-code --install-extension autoit-lsp-go-0.2.1.vsix --force
+code --install-extension autoit-lsp-go-0.2.2.vsix --force
 ```
 
 ---
@@ -199,10 +199,10 @@ code --install-extension autoit-lsp-go-0.2.1.vsix --force
 
 ```bash
 # 指定 VSIX 路径运行
-npm run test:e2e:vsix -- --vsix ./autoit-lsp-go-0.2.1.vsix
+npm run test:e2e:vsix -- --vsix ./autoit-lsp-go-0.2.2.vsix
 
 # 或通过环境变量指定（不传参时会自动在仓库根目录和 vsix-artifact/ 查找 autoit-lsp-go-*.vsix）
-VSIX_PATH=./autoit-lsp-go-0.2.1.vsix npm run test:e2e:vsix
+VSIX_PATH=./autoit-lsp-go-0.2.2.vsix npm run test:e2e:vsix
 ```
 
 > **提示**：该测试用于验证最终打包产物（包含 Windows `autoit-lsp.exe`），推荐在 Windows 环境下执行；在无图形界面的 Linux 环境中需借助 `xvfb-run` 且使用对应平台二进制。

@@ -20,9 +20,13 @@ const (
 )
 
 // winPipeServer implements IPCServer on Windows using overlapped Win32 Named Pipes
-// with an explicit DACL allowing the current user SID and BUILTIN\Administrators (BA)
-// so High-integrity elevated AutoIt3 processes can connect to a Medium-integrity
-// DAP server while blocking other non-admin accounts.
+// with an explicit DACL allowing SYSTEM (SY), BUILTIN\Administrators (BA), and the
+// current user SID full access while granting Authenticated Users (AU) client-only
+// read/write (GRGW) so cross-user elevated (Over-the-Shoulder UAC), "runasuser",
+// and RunAs/RunAsWait AutoIt3 processes can connect. Local-only isolation and
+// per-session authentication are enforced by PIPE_REJECT_REMOTE_CLIENTS,
+// FILE_FLAG_FIRST_PIPE_INSTANCE, the 128-bit cryptographic random pipe name,
+// and constant-time hello.token verification.
 type winPipeServer struct {
 	address string
 	namePtr *uint16
@@ -83,17 +87,25 @@ func NewIPCServer(token string) (IPCServer, error) {
 	return srv, nil
 }
 
-func buildPipeSecurityDescriptor() (*windows.SECURITY_DESCRIPTOR, error) {
+func currentUserSIDString() (string, error) {
 	tok := windows.GetCurrentProcessToken()
 	tu, err := tok.GetTokenUser()
 	if err != nil {
-		return nil, fmt.Errorf("query current process user SID: %w", err)
+		return "", fmt.Errorf("query current process user SID: %w", err)
 	}
 	if tu == nil || tu.User.Sid == nil {
-		return nil, errors.New("current process token user SID is nil")
+		return "", errors.New("current process token user SID is nil")
+	}
+	return tu.User.Sid.String(), nil
+}
+
+func buildPipeSecurityDescriptor() (*windows.SECURITY_DESCRIPTOR, error) {
+	sidStr, err := currentUserSIDString()
+	if err != nil {
+		return nil, err
 	}
 
-	sddl := fmt.Sprintf("D:P(A;;GA;;;BA)(A;;GA;;;%s)", tu.User.Sid.String())
+	sddl := fmt.Sprintf("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;%s)(A;;GRGW;;;AU)", sidStr)
 	sd, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
 		return nil, fmt.Errorf("build named pipe security descriptor: %w", err)
@@ -110,7 +122,7 @@ func (s *winPipeServer) createPipeInstance(first bool) (windows.Handle, error) {
 	if first {
 		openMode |= windows.FILE_FLAG_FIRST_PIPE_INSTANCE
 	}
-	pipeMode := uint32(windows.PIPE_TYPE_BYTE | windows.PIPE_READMODE_BYTE | windows.PIPE_WAIT)
+	pipeMode := uint32(windows.PIPE_TYPE_BYTE | windows.PIPE_READMODE_BYTE | windows.PIPE_WAIT | windows.PIPE_REJECT_REMOTE_CLIENTS)
 
 	h, err := windows.CreateNamedPipe(
 		s.namePtr,

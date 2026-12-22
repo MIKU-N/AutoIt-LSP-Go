@@ -4,6 +4,18 @@
 
 本文件记录 **AutoIt LSP (Go)** 的所有重要变更。
 
+## [0.2.2] - 2026-12-22
+
+### 修复
+- **Go DAP 跨用户提权与自我重启跟踪（`server/internal/dap/`）**：
+  - **跨用户 `ShadowDir` 目录选址与受保护 DACL（`proc_windows.go`、`proc_other.go`、`session.go`）**：新增 `createShadowDir` 与 `applyShadowDirCrossUserACL`，当会话启用提权跟踪（`followElevation`、`runAsAdmin`、`expectElevation` 或 `#RequireAdmin`）时，优先在 `%ProgramData%\autoit-dap-*` 下创建单会话影子目录（不可用时回退至 `os.MkdirTemp`），并在写入插桩文件前通过 `windows.SetNamedSecurityInfo` 应用受保护可继承 DACL（`D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;<userSID>)(A;OICI;GRGX;;;AU)`）——确保跨用户进程（如 Over-the-Shoulder UAC 管理员或其他非管理员用户）无需穿越原用户私有配置目录或受 EFS/配置目录 ACL 阻拦即可读取影子脚本与 `__au3dap_runtime.au3`；同时确保即使开启 `justMyCode: true`，经 `HKCU` `UserIncludeDirs` 解析的用户 `#include` 文件也会完整写入影子目录。
+  - **跨用户 Win32 Named Pipe DACL（`ipc_windows.go`）**：将命名管道 SDDL 更新为 `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;<userSID>)(A;;GRGW;;;AU)`，并补充 `PIPE_REJECT_REMOTE_CLIENTS`，配合 `FILE_FLAG_FIRST_PIPE_INSTANCE`、128 位密码学随机管道名以及常量时间 `hello.token`（`sessionToken`）校验——在确保本机隔离与会话鉴权的同时，允许跨用户提权及非管理员（`"runasuser"` / `RunAs`）AutoIt3 进程安全连入。
+  - **扩展自我重启识别（`"runas"`、`"runasuser"`、`RunAs`/`RunAsWait`、`@ScriptName` 与相对路径）（`instrument.go`、`runtime/au3dap_runtime.au3`）**：开启 `followElevation` 时将 `RunAs` 与 `RunAsWait` 同步包装为 `__au3dap_RunAs` / `__au3dap_RunAsWait`；扩展 `__au3dap_RewriteElevationArgs`（并新增 `__au3dap_RewriteRunAsArgs`）以同时支持 `"runas"` 与 `"runasuser"` 动词、`/` 与 `\` 路径分隔符归一化、`@ScriptName` / `.\@ScriptName` 搭配匹配或空 `WorkingDir`、`/AutoIt3ExecuteScript` 以及带引号/不带引号路径；并将 `__au3dap_PipeConnect` 重试超时从 `10000ms` 提高至 `15000ms`，以适应较慢的跨用户配置文件初始化。
+  - **UAC 取消快速恢复（`elevate_failed`）与跨用户交接日志（`ipc.go`、`session.go`、`runtime/au3dap_runtime.au3`）**：当发送 `elevating` 之后 `ShellExecute`/`ShellExecuteWait`/`RunAs`/`RunAsWait` 调用失败时，运行时立即发送 `{"type":"elevate_failed","pid":@AutoItPID,"error":@error}`（完整保留 `@error`/`@extended`），使 `Session` 立即取消提权等待计时器而不再挂起 60 秒；`hello` 帧新增 `"user": @UserName` 字段，使 `Session` 追踪 `activeUser`、在调试控制台清晰记录跨用户交接日志，并在跨用户交接后正确维持会话生命周期。
+- **LSP 基于 `window/logMessage` 的结构化日志输出（`server/internal/protocol/types.go`、`server/internal/server/server.go`、`server/cmd/autoit-lsp/main.go`）**：
+  - 在 `MessageTypeError (1)`、`MessageTypeWarning (2)`、`MessageTypeInfo (3)` 与 `MessageTypeLog (4)` 基础上新增 LSP 3.18 的 `MessageTypeDebug = 5`，新增 `Options.LogToFile`，并更新 `Server.logAt` 在已连接时发送结构化 `window/logMessage` 通知（`conn.LogMessage`），不再将 `INFO` / `WARN` / `DEBUG` 镜像写入 `stderr`（`vscode-languageclient@12.0.0` 会将所有 `stderr` 输出路由至 `LogOutputChannel.error()` 并标记为 `[error]`）。
+  - 保留配置 `--log-file` 时的文件与 LSP 双写（`LogToFile: true`）、未连接（`conn == nil`）或错误通知发送失败时回退至 `s.logger` 的机制，使 VS Code 的 `AutoIt LSP (Go)` 输出通道准确呈现 `[info]` / `[warning]` / `[debug]` / `[error]` 级别且无重复时间戳或级别前缀。
+
 ## [0.2.1] - 2026-12-21
 
 ### 新增

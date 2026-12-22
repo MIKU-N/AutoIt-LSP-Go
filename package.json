@@ -2,7 +2,7 @@
   "name": "autoit-lsp-go",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "publisher": "MIKU-N",
   "license": "SEE LICENSE IN LICENSE",
   "icon": "img/ai_icon.png",

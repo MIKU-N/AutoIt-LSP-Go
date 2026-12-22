@@ -719,6 +719,7 @@ const (
 	MessageTypeWarning MessageType = 2
 	MessageTypeInfo    MessageType = 3
 	MessageTypeLog     MessageType = 4
+	MessageTypeDebug   MessageType = 5 // LSP 3.18; routed to LogOutputChannel.debug by vscode-languageclient@12
 )
 
 // LogMessageParams is sent by the server via `window/logMessage`.

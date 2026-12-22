@@ -70,6 +70,7 @@ type runtimeConn struct {
 	conn       IPCConn
 	pid        int
 	elevated   bool
+	user       string
 	configSent bool
 
 	hasExitCode bool
@@ -80,12 +81,13 @@ type runtimeConn struct {
 	done      chan struct{}
 }
 
-func newRuntimeConn(id uint64, conn IPCConn, pid int, elevated bool) *runtimeConn {
+func newRuntimeConn(id uint64, conn IPCConn, pid int, elevated bool, user string) *runtimeConn {
 	return &runtimeConn{
 		id:       id,
 		conn:     conn,
 		pid:      pid,
 		elevated: elevated,
+		user:     user,
 		done:     make(chan struct{}),
 	}
 }
@@ -185,6 +187,7 @@ type Session struct {
 	hasEverConnected bool
 	activePID        int
 	activeElevated   bool
+	activeUser       string
 
 	// Elevation / UAC handoff state.
 	awaitingElevation bool
@@ -462,7 +465,8 @@ func (s *Session) handleLaunch(_ context.Context, req *Request) {
 		return
 	}
 
-	shadowDir, err := os.MkdirTemp("", "autoit-dap-*")
+	crossUser := args.followElevationEnabled() || args.RunAsAdmin || args.ExpectElevation
+	shadowDir, err := createShadowDir(crossUser, s.logger)
 	if err != nil {
 		_ = ipcSrv.Close()
 		s.sendErrorResponse(req, fmt.Sprintf("create shadow directory: %v", err))
@@ -494,6 +498,11 @@ func (s *Session) handleLaunch(_ context.Context, req *Request) {
 		cleanupLaunchFailure()
 		s.sendErrorResponse(req, fmt.Sprintf("instrument script %q: %v", program, err))
 		return
+	}
+	if !crossUser && plan.HasRequireAdmin {
+		if aclErr := applyShadowDirCrossUserACL(shadowDir); aclErr != nil {
+			s.logger.Printf("WARN failed to apply cross-user read ACL to shadow directory %q: %v", shadowDir, aclErr)
+		}
 	}
 
 	exePath, err := resolveAutoItExe(args.AIPath, args.parseUseX64Mode(), plan.UseX64, install)
@@ -1370,9 +1379,12 @@ func (s *Session) handleIncomingIPCConn(conn IPCConn) {
 	}
 
 	s.nextConnID++
-	rc := newRuntimeConn(s.nextConnID, conn, hello.PID, hello.Elevated)
+	newUser := strings.TrimSpace(hello.User)
+	rc := newRuntimeConn(s.nextConnID, conn, hello.PID, hello.Elevated, newUser)
 
 	oldConn := s.activeConn
+	prevUser := s.activeUser
+	isCrossUser := prevUser != "" && newUser != "" && !strings.EqualFold(prevUser, newUser)
 	wasAwaitingElevation := s.awaitingElevation
 	wasHandoff := s.hasEverConnected || wasAwaitingElevation
 	s.cancelElevationTimerLocked()
@@ -1383,6 +1395,9 @@ func (s *Session) handleIncomingIPCConn(conn IPCConn) {
 		s.activePID = hello.PID
 	}
 	s.activeElevated = hello.Elevated
+	if newUser != "" {
+		s.activeUser = newUser
+	}
 	s.stopped = false
 	s.clearVarRefsLocked()
 	if oldConn != nil {
@@ -1405,9 +1420,23 @@ func (s *Session) handleIncomingIPCConn(conn IPCConn) {
 	}
 
 	if wasHandoff && hello.Elevated {
-		s.sendConsoleOutput(fmt.Sprintf("Connected to elevated AutoIt3 process (PID %d).\n", hello.PID))
-	} else if wasAwaitingElevation {
-		s.sendConsoleOutput(fmt.Sprintf("Connected to AutoIt3 process (PID %d) after elevation handoff.\n", hello.PID))
+		switch {
+		case newUser != "" && isCrossUser:
+			s.sendConsoleOutput(fmt.Sprintf("Connected to elevated AutoIt3 process (PID %d, user %s) after cross-user elevation handoff.\n", hello.PID, newUser))
+		case newUser != "":
+			s.sendConsoleOutput(fmt.Sprintf("Connected to elevated AutoIt3 process (PID %d, user %s).\n", hello.PID, newUser))
+		default:
+			s.sendConsoleOutput(fmt.Sprintf("Connected to elevated AutoIt3 process (PID %d).\n", hello.PID))
+		}
+	} else if wasAwaitingElevation || (wasHandoff && isCrossUser) {
+		switch {
+		case newUser != "" && isCrossUser:
+			s.sendConsoleOutput(fmt.Sprintf("Connected to AutoIt3 process (PID %d, user %s) after cross-user elevation handoff.\n", hello.PID, newUser))
+		case newUser != "":
+			s.sendConsoleOutput(fmt.Sprintf("Connected to AutoIt3 process (PID %d, user %s) after elevation handoff.\n", hello.PID, newUser))
+		default:
+			s.sendConsoleOutput(fmt.Sprintf("Connected to AutoIt3 process (PID %d) after elevation handoff.\n", hello.PID))
+		}
 	}
 
 	if sendCfg {
@@ -1463,6 +1492,11 @@ func (s *Session) readRuntimeLoop(rc *runtimeConn, br *bufio.Reader) {
 			var msg ipcElevatingMsg
 			if err := json.Unmarshal(line, &msg); err == nil {
 				s.handleRuntimeElevating(rc, msg)
+			}
+		case "elevate_failed":
+			var msg ipcElevateFailedMsg
+			if err := json.Unmarshal(line, &msg); err == nil {
+				s.handleRuntimeElevateFailed(rc, msg)
 			}
 		case "vars":
 			var msg ipcVarsMsg
@@ -1560,6 +1594,27 @@ func (s *Session) handleRuntimeElevating(rc *runtimeConn, msg ipcElevatingMsg) {
 	s.sendConsoleOutput(fmt.Sprintf("Process (PID %d) requested elevation (runas); waiting for elevated process...\n", msg.PID))
 }
 
+func (s *Session) handleRuntimeElevateFailed(rc *runtimeConn, msg ipcElevateFailedMsg) {
+	s.mu.Lock()
+	if s.activeConn != rc || s.terminating || s.terminated {
+		s.mu.Unlock()
+		return
+	}
+	if !s.awaitingElevation {
+		s.mu.Unlock()
+		return
+	}
+	s.cancelElevationTimerLocked()
+	s.awaitingElevation = false
+	s.mu.Unlock()
+
+	if msg.Error != 0 {
+		s.sendConsoleOutput(fmt.Sprintf("Elevation request from process (PID %d) failed or was cancelled (@error=%d).\n", msg.PID, msg.Error))
+	} else {
+		s.sendConsoleOutput(fmt.Sprintf("Elevation request from process (PID %d) failed or was cancelled.\n", msg.PID))
+	}
+}
+
 func (s *Session) deliverRPCReply(reqID int, msgType string, raw []byte) {
 	rawCopy := slices.Clone(raw)
 
@@ -1604,7 +1659,7 @@ func (s *Session) onRuntimeDisconnected(rc *runtimeConn) {
 	hasRuntimeExit := rc.hasExitCode
 	exitCode := rc.exitCode
 	initDone := s.initialProcDone
-	isInitialNonElevated := !rc.elevated && !s.launchArgs.RunAsAdmin
+	isInitialNonElevated := rc.id == 1 && !rc.elevated && !s.launchArgs.RunAsAdmin
 	s.mu.Unlock()
 
 	// If this was the initial non-elevated process, wait briefly for its stdout/stderr
@@ -1617,7 +1672,7 @@ func (s *Session) onRuntimeDisconnected(rc *runtimeConn) {
 	}
 
 	s.mu.Lock()
-	if !hasRuntimeExit && s.initialProcExited {
+	if !hasRuntimeExit && rc.id == 1 && s.initialProcExited {
 		exitCode = s.initialExitCode
 	}
 	s.mu.Unlock()

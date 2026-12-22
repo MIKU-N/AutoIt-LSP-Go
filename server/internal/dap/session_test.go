@@ -1982,3 +1982,456 @@ func TestSessionEntryFunctionNotFoundError(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionCrossUserElevationHandoffAdminB(t *testing.T) {
+	scriptPath := writeTempScript(t, "cross_admin.au3", strings.Join([]string{
+		"Local $step = 1",
+		`If Not IsAdmin() Then ShellExecute(@AutoItExe, '"' & @ScriptName & '"', @ScriptDir, "runas")`,
+		"Local $after = 2",
+		"ConsoleWrite($after & @CRLF)",
+	}, "\n"))
+
+	var (
+		mu        sync.Mutex
+		pipeAddr  string
+		token     string
+		shadowDir string
+		procA     = newMockProcess(4101)
+	)
+
+	h := newDAPTestHarness(t, SessionOptions{
+		Version: "test",
+		Instrument: func(opts InstrumentOptions) (*InstrumentPlan, error) {
+			plan, err := Instrument(opts)
+			if err != nil {
+				return nil, err
+			}
+			mu.Lock()
+			pipeAddr = opts.PipeName
+			token = opts.SessionToken
+			shadowDir = opts.ShadowDir
+			mu.Unlock()
+			return plan, nil
+		},
+		LaunchProcess: func(ctx context.Context, cfg processConfig) (runningProcess, error) {
+			return procA, nil
+		},
+	})
+
+	h.call("initialize", nil)
+	h.waitEvent("initialized", 2*time.Second)
+	if resp := h.call("launch", LaunchRequestArguments{
+		Program:            scriptPath,
+		FollowElevation:    new(true),
+		ElevationTimeoutMs: 5000,
+	}); !resp.Success {
+		t.Fatalf("launch failed: %s", resp.Message)
+	}
+	h.call("setBreakpoints", SetBreakpointsArguments{
+		Source:      Source{Path: scriptPath},
+		Breakpoints: []SourceBreakpoint{{Line: 3}},
+	})
+	h.call("configurationDone", nil)
+
+	mu.Lock()
+	addr, tok, sDir := pipeAddr, token, shadowDir
+	mu.Unlock()
+
+	// Process A runs as StandardA (non-admin) and requests Over-the-Shoulder UAC elevation.
+	rtA := dialMockRuntime(t, addr)
+	defer rtA.close()
+	rtA.send(map[string]any{"type": "hello", "token": tok, "pid": 4101, "elevated": false, "user": "StandardA"})
+	if cmd := rtA.readCmd(2 * time.Second); cmd["cmd"] != "config" {
+		t.Fatalf("expected config for Process A, got %+v", cmd)
+	}
+
+	rtA.send(map[string]any{"type": "elevating", "pid": 4101})
+	h.waitOutputContaining("requested elevation", 2*time.Second)
+	rtA.send(map[string]any{"type": "exited", "exitCode": 0})
+	rtA.close()
+	procA.finish(0, nil)
+
+	h.assertNoEvent("terminated", 120*time.Millisecond)
+
+	// Process B connects as different elevated user AdminB.
+	rtB := dialMockRuntime(t, addr)
+	defer rtB.close()
+	rtB.send(map[string]any{"type": "hello", "token": tok, "pid": 4102, "elevated": true, "user": "AdminB"})
+
+	h.waitOutputContaining("Connected to elevated AutoIt3 process (PID 4102, user AdminB) after cross-user elevation handoff.", 2*time.Second)
+
+	cfgB := rtB.readCmd(2 * time.Second)
+	if cfgB["cmd"] != "config" {
+		t.Fatalf("expected config re-sync for AdminB, got %+v", cfgB)
+	}
+	bpsB := cfgB["breakpoints"].(map[string]any)["1"].([]any)
+	if len(bpsB) != 1 || int(bpsB[0].(map[string]any)["line"].(float64)) != 3 {
+		t.Fatalf("expected breakpoint line 3 re-synced to AdminB, got %+v", cfgB)
+	}
+
+	rtB.send(map[string]any{
+		"type":     "stopped",
+		"reason":   "breakpoint",
+		"fileId":   1,
+		"line":     3,
+		"error":    0,
+		"extended": 0,
+		"stack":    []map[string]any{{"id": 0, "name": "<main>", "fileId": 1, "line": 3}},
+	})
+	h.waitEvent("stopped", 2*time.Second)
+
+	rtB.send(map[string]any{"type": "exited", "exitCode": 0})
+	rtB.close()
+
+	h.waitEvent("exited", 2*time.Second)
+	h.waitEvent("terminated", 2*time.Second)
+	if _, err := os.Stat(sDir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("expected shadowDir %s cleaned up, err=%v", sDir, err)
+	}
+}
+
+func TestSessionCrossUserNonAdminHandoffRunAsUser(t *testing.T) {
+	scriptPath := writeTempScript(t, "cross_nonadmin.au3", strings.Join([]string{
+		"Local $step = 1",
+		`ShellExecute(@AutoItExe, '"' & @ScriptFullPath & '"', @ScriptDir, "runasuser")`,
+		"Local $after = 2",
+	}, "\n"))
+
+	var (
+		mu        sync.Mutex
+		pipeAddr  string
+		token     string
+		shadowDir string
+		procA     = newMockProcess(4201)
+	)
+
+	h := newDAPTestHarness(t, SessionOptions{
+		Version: "test",
+		Instrument: func(opts InstrumentOptions) (*InstrumentPlan, error) {
+			plan, err := Instrument(opts)
+			if err != nil {
+				return nil, err
+			}
+			mu.Lock()
+			pipeAddr = opts.PipeName
+			token = opts.SessionToken
+			shadowDir = opts.ShadowDir
+			mu.Unlock()
+			return plan, nil
+		},
+		LaunchProcess: func(ctx context.Context, cfg processConfig) (runningProcess, error) {
+			return procA, nil
+		},
+	})
+
+	h.call("initialize", nil)
+	h.waitEvent("initialized", 2*time.Second)
+	if resp := h.call("launch", LaunchRequestArguments{
+		Program:            scriptPath,
+		FollowElevation:    new(true),
+		ElevationTimeoutMs: 5000,
+	}); !resp.Success {
+		t.Fatalf("launch failed: %s", resp.Message)
+	}
+	h.call("setBreakpoints", SetBreakpointsArguments{
+		Source:      Source{Path: scriptPath},
+		Breakpoints: []SourceBreakpoint{{Line: 3}},
+	})
+	h.call("configurationDone", nil)
+
+	mu.Lock()
+	addr, tok, sDir := pipeAddr, token, shadowDir
+	mu.Unlock()
+
+	// Process A runs as StandardA and launches a different non-admin user via "runasuser" / RunAs.
+	rtA := dialMockRuntime(t, addr)
+	defer rtA.close()
+	rtA.send(map[string]any{"type": "hello", "token": tok, "pid": 4201, "elevated": false, "user": "StandardA"})
+	_ = rtA.readCmd(2 * time.Second)
+
+	rtA.send(map[string]any{"type": "elevating", "pid": 4201})
+	h.waitOutputContaining("requested elevation", 2*time.Second)
+	rtA.send(map[string]any{"type": "exited", "exitCode": 0})
+	rtA.close()
+	procA.finish(0, nil)
+
+	h.assertNoEvent("terminated", 120*time.Millisecond)
+
+	// Process B connects as different non-admin user OperatorC (elevated=false!).
+	rtC := dialMockRuntime(t, addr)
+	defer rtC.close()
+	rtC.send(map[string]any{"type": "hello", "token": tok, "pid": 4202, "elevated": false, "user": "OperatorC"})
+
+	h.waitOutputContaining("Connected to AutoIt3 process (PID 4202, user OperatorC) after cross-user elevation handoff.", 2*time.Second)
+
+	cfgC := rtC.readCmd(2 * time.Second)
+	if cfgC["cmd"] != "config" {
+		t.Fatalf("expected config re-sync for OperatorC, got %+v", cfgC)
+	}
+
+	rtC.send(map[string]any{
+		"type":     "stopped",
+		"reason":   "breakpoint",
+		"fileId":   1,
+		"line":     3,
+		"error":    0,
+		"extended": 0,
+		"stack":    []map[string]any{{"id": 0, "name": "<main>", "fileId": 1, "line": 3}},
+	})
+	h.waitEvent("stopped", 2*time.Second)
+
+	rtC.send(map[string]any{"type": "exited", "exitCode": 7})
+	rtC.close()
+
+	exitedEv := h.waitEvent("exited", 2*time.Second)
+	var exitedBody ExitedEventBody
+	_ = json.Unmarshal(exitedEv.Body, &exitedBody)
+	if exitedBody.ExitCode != 7 {
+		t.Fatalf("expected OperatorC exitCode 7, got %d", exitedBody.ExitCode)
+	}
+	h.waitEvent("terminated", 2*time.Second)
+	if _, err := os.Stat(sDir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("expected shadowDir %s cleaned up, err=%v", sDir, err)
+	}
+}
+
+func TestSessionShellExecuteWaitCrossUserHandoff(t *testing.T) {
+	scriptPath := writeTempScript(t, "shellexec_wait.au3", strings.Join([]string{
+		"Local $step = 1",
+		`If Not IsAdmin() Then ShellExecuteWait(@AutoItExe, '"' & @ScriptName & '"', @ScriptDir, "runas")`,
+		"Local $after = 2",
+	}, "\n"))
+
+	var (
+		mu       sync.Mutex
+		pipeAddr string
+		token    string
+		procA    = newMockProcess(4301)
+	)
+
+	h := newDAPTestHarness(t, SessionOptions{
+		Version: "test",
+		Instrument: func(opts InstrumentOptions) (*InstrumentPlan, error) {
+			plan, err := Instrument(opts)
+			if err != nil {
+				return nil, err
+			}
+			mu.Lock()
+			pipeAddr = opts.PipeName
+			token = opts.SessionToken
+			mu.Unlock()
+			return plan, nil
+		},
+		LaunchProcess: func(ctx context.Context, cfg processConfig) (runningProcess, error) {
+			return procA, nil
+		},
+	})
+
+	h.call("initialize", nil)
+	h.waitEvent("initialized", 2*time.Second)
+	h.call("launch", LaunchRequestArguments{Program: scriptPath, FollowElevation: new(true)})
+	h.call("setBreakpoints", SetBreakpointsArguments{
+		Source:      Source{Path: scriptPath},
+		Breakpoints: []SourceBreakpoint{{Line: 3}},
+	})
+	h.call("configurationDone", nil)
+
+	mu.Lock()
+	addr, tok := pipeAddr, token
+	mu.Unlock()
+
+	// Process A blocks inside ShellExecuteWait (stays connected & running while Process B runs).
+	rtA := dialMockRuntime(t, addr)
+	defer rtA.close()
+	rtA.send(map[string]any{"type": "hello", "token": tok, "pid": 4301, "elevated": false, "user": "StandardA"})
+	_ = rtA.readCmd(2 * time.Second)
+	rtA.send(map[string]any{"type": "elevating", "pid": 4301})
+
+	// Process B connects as AdminB while Process A is still blocked in ShellExecuteWait.
+	rtB := dialMockRuntime(t, addr)
+	defer rtB.close()
+	rtB.send(map[string]any{"type": "hello", "token": tok, "pid": 4302, "elevated": true, "user": "AdminB"})
+
+	h.waitOutputContaining("Connected to elevated AutoIt3 process (PID 4302, user AdminB) after cross-user elevation handoff.", 2*time.Second)
+	if !rtA.waitClosed(2 * time.Second) {
+		t.Fatal("expected superseded Process A pipe connection to be closed on ShellExecuteWait handoff")
+	}
+
+	cfgB := rtB.readCmd(2 * time.Second)
+	if cfgB["cmd"] != "config" {
+		t.Fatalf("expected config for Process B, got %+v", cfgB)
+	}
+
+	rtB.send(map[string]any{
+		"type":     "stopped",
+		"reason":   "breakpoint",
+		"fileId":   1,
+		"line":     3,
+		"error":    0,
+		"extended": 0,
+		"stack":    []map[string]any{{"id": 0, "name": "<main>", "fileId": 1, "line": 3}},
+	})
+	h.waitEvent("stopped", 2*time.Second)
+
+	// Process B finishes cleanly; session terminates promptly while Process A unblocks.
+	rtB.send(map[string]any{"type": "exited", "exitCode": 0})
+	rtB.close()
+	h.waitEvent("exited", 2*time.Second)
+	h.waitEvent("terminated", 2*time.Second)
+	procA.finish(0, nil)
+}
+
+func TestSessionElevateFailedCancelsWaitImmediately(t *testing.T) {
+	scriptPath := writeTempScript(t, "uac_dyn_cancel.au3", strings.Join([]string{
+		`ShellExecute(@AutoItExe, '"' & @ScriptFullPath & '"', @ScriptDir, "runas")`,
+		`Exit`,
+	}, "\n"))
+
+	var (
+		mu        sync.Mutex
+		pipeAddr  string
+		token     string
+		shadowDir string
+		procA     = newMockProcess(4401)
+	)
+
+	h := newDAPTestHarness(t, SessionOptions{
+		Version: "test",
+		Instrument: func(opts InstrumentOptions) (*InstrumentPlan, error) {
+			plan, err := Instrument(opts)
+			if err != nil {
+				return nil, err
+			}
+			mu.Lock()
+			pipeAddr = opts.PipeName
+			token = opts.SessionToken
+			shadowDir = opts.ShadowDir
+			mu.Unlock()
+			return plan, nil
+		},
+		LaunchProcess: func(ctx context.Context, cfg processConfig) (runningProcess, error) {
+			return procA, nil
+		},
+	})
+
+	h.call("initialize", nil)
+	h.waitEvent("initialized", 2*time.Second)
+	// Use a 60s elevation timeout to prove elevate_failed cancels waiting immediately.
+	h.call("launch", LaunchRequestArguments{
+		Program:            scriptPath,
+		FollowElevation:    new(true),
+		ElevationTimeoutMs: 60000,
+	})
+	h.call("configurationDone", nil)
+
+	mu.Lock()
+	addr, tok, sDir := pipeAddr, token, shadowDir
+	mu.Unlock()
+
+	rtA := dialMockRuntime(t, addr)
+	defer rtA.close()
+	rtA.send(map[string]any{"type": "hello", "token": tok, "pid": 4401, "elevated": false, "user": "StandardA"})
+	_ = rtA.readCmd(2 * time.Second)
+
+	start := time.Now()
+	rtA.send(map[string]any{"type": "elevating", "pid": 4401})
+	rtA.send(map[string]any{"type": "elevate_failed", "pid": 4401, "error": 1})
+	rtA.send(map[string]any{"type": "exited", "exitCode": 0})
+	rtA.close()
+	procA.finish(0, nil)
+
+	h.waitOutputContaining("Elevation request from process (PID 4401) failed or was cancelled (@error=1).", 2*time.Second)
+	h.waitEvent("exited", 2*time.Second)
+	h.waitEvent("terminated", 2*time.Second)
+
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("expected immediate termination after elevate_failed, took %v", elapsed)
+	}
+	if _, err := os.Stat(sDir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("expected shadowDir %s cleaned up, err=%v", sDir, err)
+	}
+}
+
+func TestSessionElevateFailedContinuesDebuggingProcessA(t *testing.T) {
+	scriptPath := writeTempScript(t, "uac_fallback.au3", strings.Join([]string{
+		`ShellExecute(@AutoItExe, '"' & @ScriptFullPath & '"', @ScriptDir, "runas")`,
+		`Local $fallback = 1`,
+	}, "\n"))
+
+	var (
+		mu       sync.Mutex
+		pipeAddr string
+		token    string
+		procA    = newMockProcess(4501)
+	)
+
+	h := newDAPTestHarness(t, SessionOptions{
+		Version: "test",
+		Instrument: func(opts InstrumentOptions) (*InstrumentPlan, error) {
+			plan, err := Instrument(opts)
+			if err != nil {
+				return nil, err
+			}
+			mu.Lock()
+			pipeAddr = opts.PipeName
+			token = opts.SessionToken
+			mu.Unlock()
+			return plan, nil
+		},
+		LaunchProcess: func(ctx context.Context, cfg processConfig) (runningProcess, error) {
+			return procA, nil
+		},
+	})
+
+	h.call("initialize", nil)
+	h.waitEvent("initialized", 2*time.Second)
+	h.call("launch", LaunchRequestArguments{
+		Program:            scriptPath,
+		FollowElevation:    new(true),
+		ElevationTimeoutMs: 60000,
+	})
+	h.call("setBreakpoints", SetBreakpointsArguments{
+		Source:      Source{Path: scriptPath},
+		Breakpoints: []SourceBreakpoint{{Line: 2}},
+	})
+	h.call("configurationDone", nil)
+
+	mu.Lock()
+	addr, tok := pipeAddr, token
+	mu.Unlock()
+
+	rtA := dialMockRuntime(t, addr)
+	defer rtA.close()
+	rtA.send(map[string]any{"type": "hello", "token": tok, "pid": 4501, "elevated": false, "user": "StandardA"})
+	_ = rtA.readCmd(2 * time.Second)
+
+	// UAC fails, but Process A continues executing without exiting.
+	rtA.send(map[string]any{"type": "elevating", "pid": 4501})
+	rtA.send(map[string]any{"type": "elevate_failed", "pid": 4501, "error": 1})
+	h.waitOutputContaining("failed or was cancelled", 2*time.Second)
+
+	// Process A still hits breakpoint on line 2 and resumes normally.
+	rtA.send(map[string]any{
+		"type":     "stopped",
+		"reason":   "breakpoint",
+		"fileId":   1,
+		"line":     2,
+		"error":    0,
+		"extended": 0,
+		"stack":    []map[string]any{{"id": 0, "name": "<main>", "fileId": 1, "line": 2}},
+	})
+	h.waitEvent("stopped", 2*time.Second)
+
+	if resp := h.call("continue", ContinueArguments{ThreadID: 1}); !resp.Success {
+		t.Fatalf("continue on Process A after elevate_failed failed: %s", resp.Message)
+	}
+	if cmd := rtA.readCmd(2 * time.Second); cmd["cmd"] != "continue" {
+		t.Fatalf("expected continue cmd on Process A, got %+v", cmd)
+	}
+
+	rtA.send(map[string]any{"type": "exited", "exitCode": 0})
+	rtA.close()
+	procA.finish(0, nil)
+	h.waitEvent("exited", 2*time.Second)
+	h.waitEvent("terminated", 2*time.Second)
+}

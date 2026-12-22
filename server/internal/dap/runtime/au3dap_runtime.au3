@@ -6,7 +6,8 @@
 ; - Win32 Named Pipe IPC via kernel32.dll (UTF-8 newline-delimited JSON)
 ; - Supports breakpoints (line, conditional, hit-count, logpoints), stepping,
 ;   call stack, locals/globals/arrays/maps inspection, evaluate, setVariable,
-;   ConsoleWrite mirroring, and ShellExecute("runas") elevation handoff.
+;   ConsoleWrite mirroring, and ShellExecute(Wait)("runas"/"runasuser") /
+;   RunAs(Wait) cross-user elevation handoff.
 ; =============================================================================
 
 ; --- Pipe & IPC state ---
@@ -22,6 +23,10 @@ Global $__au3dap_PipeName = ""
 Global $__au3dap_Token = ""
 Global $__au3dap_OrigEntry = ""
 Global $__au3dap_ShadowEntry = ""
+Global $__au3dap_OrigEntryNorm = ""
+Global $__au3dap_ShadowEntryNorm = ""
+Global $__au3dap_OrigDir = ""
+Global $__au3dap_OrigName = ""
 Global $__au3dap_FollowElevation = False
 
 ; --- Reentrancy & in-scope hook bridge ---
@@ -117,6 +122,10 @@ Func __au3dap_Init($sPipeName, $sToken, $sOrigEntry, $sShadowEntry, $bFollowElev
 	$__au3dap_Token = $sToken
 	$__au3dap_OrigEntry = $sOrigEntry
 	$__au3dap_ShadowEntry = $sShadowEntry
+	$__au3dap_OrigEntryNorm = __au3dap_NormPath($sOrigEntry)
+	$__au3dap_ShadowEntryNorm = __au3dap_NormPath($sShadowEntry)
+	$__au3dap_OrigDir = __au3dap_PathDir($sOrigEntry)
+	$__au3dap_OrigName = __au3dap_PathBase($sOrigEntry)
 	$__au3dap_FollowElevation = $bFollowElevation
 
 	$__au3dap_Depth = 0
@@ -145,7 +154,7 @@ Func __au3dap_Init($sPipeName, $sToken, $sOrigEntry, $sShadowEntry, $bFollowElev
 
 	Local $sElev = "false"
 	If IsAdmin() Then $sElev = "true"
-	Local $sHello = '{"type":"hello","token":' & __au3dap_JsonStr($sToken) & ',"pid":' & @AutoItPID & ',"elevated":' & $sElev & '}'
+	Local $sHello = '{"type":"hello","token":' & __au3dap_JsonStr($sToken) & ',"pid":' & @AutoItPID & ',"elevated":' & $sElev & ',"user":' & __au3dap_JsonStr(@UserName) & '}'
 	If Not __au3dap_SendJson($sHello) Then
 		$__au3dap_Connected = False
 		Return
@@ -229,7 +238,7 @@ Func __au3dap_DoTerminate()
 EndFunc
 
 ; =============================================================================
-; Wrapped Built-ins: ConsoleWrite / ConsoleWriteError / ShellExecute(Wait)
+; Wrapped Built-ins: ConsoleWrite / ConsoleWriteError / ShellExecute(Wait) / RunAs(Wait)
 ; =============================================================================
 
 Func __au3dap_ConsoleWrite($vData)
@@ -258,28 +267,289 @@ Func __au3dap_SendOutput($sCategory, $sText)
 	__au3dap_SendJson($sJson)
 EndFunc
 
-Func __au3dap_RewriteElevationArgs(ByRef $sFilename, ByRef $sParameters, $sVerb)
-	If Not $__au3dap_FollowElevation Then Return False
-	If StringLower(StringStripWS($sVerb, 3)) <> "runas" Then Return False
-	If $__au3dap_OrigEntry = "" Or $__au3dap_ShadowEntry = "" Then Return False
+Func __au3dap_NormPath($sPath)
+	If IsKeyword($sPath) Then Return ""
+	Local $s = StringStripWS(String($sPath), 3)
+	If StringLen($s) >= 2 And StringLeft($s, 1) = '"' And StringRight($s, 1) = '"' Then
+		$s = StringMid($s, 2, StringLen($s) - 2)
+		$s = StringStripWS($s, 3)
+	EndIf
+	$s = StringReplace($s, "/", "\")
+	While StringInStr($s, "\\", 0, 1, 3) > 0
+		$s = StringLeft($s, 2) & StringReplace(StringMid($s, 3), "\\", "\")
+	WEnd
+	While StringLen($s) > 3 And StringRight($s, 1) = "\"
+		$s = StringTrimRight($s, 1)
+	WEnd
+	Return $s
+EndFunc
 
-	Local $bSelf = False
-	Local $sCleanFile = StringStripWS($sFilename, 3)
-	If StringLeft($sCleanFile, 1) = '"' And StringRight($sCleanFile, 1) = '"' Then
-		$sCleanFile = StringMid($sCleanFile, 2, StringLen($sCleanFile) - 2)
+Func __au3dap_PathDir($sPath)
+	Local $s = __au3dap_NormPath($sPath)
+	Local $iSlash = StringInStr($s, "\", 0, -1)
+	If $iSlash <= 0 Then Return ""
+	If $iSlash = 3 And StringMid($s, 2, 1) = ":" Then Return StringLeft($s, 3)
+	Return StringLeft($s, $iSlash - 1)
+EndFunc
+
+Func __au3dap_PathBase($sPath)
+	Local $s = __au3dap_NormPath($sPath)
+	Local $iSlash = StringInStr($s, "\", 0, -1)
+	If $iSlash <= 0 Then Return $s
+	Return StringMid($s, $iSlash + 1)
+EndFunc
+
+Func __au3dap_IsAutoItExe($sPath)
+	Local $sNorm = __au3dap_NormPath($sPath)
+	If $sNorm = "" Then Return False
+	If StringCompare($sNorm, __au3dap_NormPath(@AutoItExe), 0) = 0 Then Return True
+	Local $sBase = StringLower(__au3dap_PathBase($sNorm))
+	Return ($sBase = "autoit3.exe" Or $sBase = "autoit3_x64.exe" Or $sBase = "autoit3" Or $sBase = "autoit3_x64")
+EndFunc
+
+Func __au3dap_WorkingDirMatchesEntry($sWorkingDir)
+	If $__au3dap_OrigDir = "" Then Return False
+	Local $sWd = __au3dap_NormPath($sWorkingDir)
+	If $sWd = "" Or $sWd = "." Then
+		$sWd = __au3dap_NormPath(@WorkingDir)
+	EndIf
+	Return (StringCompare($sWd, $__au3dap_OrigDir, 0) = 0)
+EndFunc
+
+Func __au3dap_IsSelfBaseName($sNormPath)
+	If $__au3dap_OrigName = "" Or $sNormPath = "" Then Return False
+	Local $sTest = $sNormPath
+	If StringLeft($sTest, 2) = ".\" Then $sTest = StringMid($sTest, 3)
+	If StringInStr($sTest, "\") > 0 Then Return False
+	Return (StringCompare($sTest, $__au3dap_OrigName, 0) = 0)
+EndFunc
+
+Func __au3dap_FormatShadowArg($bWasQuoted)
+	If $bWasQuoted Or StringInStr($__au3dap_ShadowEntry, " ") > 0 Or StringInStr($__au3dap_ShadowEntry, @TAB) > 0 Then
+		Return '"' & $__au3dap_ShadowEntry & '"'
+	EndIf
+	Return $__au3dap_ShadowEntry
+EndFunc
+
+Func __au3dap_ReplaceOrigPathSpan(ByRef $sText)
+	If $__au3dap_OrigEntryNorm = "" Then Return False
+	Local $sNormText = StringReplace($sText, "/", "\")
+	Local $iTextLen = StringLen($sText)
+	If $__au3dap_ShadowEntryNorm <> "" And StringInStr($sNormText, $__au3dap_ShadowEntryNorm, 0) > 0 Then
+		Return True
 	EndIf
 
-	; Case 1: ShellExecute(@AutoItExe, '..."<origEntry>"...', ..., "runas")
-	If StringInStr($sParameters, $__au3dap_OrigEntry, 0) > 0 Then
-		$sParameters = StringReplace($sParameters, $__au3dap_OrigEntry, $__au3dap_ShadowEntry, 0, 0)
-		$bSelf = True
-	ElseIf StringInStr($sParameters, $__au3dap_ShadowEntry, 0) > 0 Then
-		$bSelf = True
-	ElseIf StringCompare($sCleanFile, $__au3dap_OrigEntry, 0) = 0 Then
-		; Case 2: ShellExecute(@ScriptFullPath, $args, $dir, "runas")
+	Local $iOrigLen = StringLen($__au3dap_OrigEntryNorm)
+	Local $iSearch = 1
+	While $iSearch <= $iTextLen
+		Local $iIdx = StringInStr($sNormText, $__au3dap_OrigEntryNorm, 0, 1, $iSearch)
+		If $iIdx <= 0 Then Return False
+		Local $iAfter = $iIdx + $iOrigLen
+		Local $sPrev = ($iIdx > 1) ? StringMid($sText, $iIdx - 1, 1) : ""
+		Local $sNext = ($iAfter <= $iTextLen) ? StringMid($sText, $iAfter, 1) : ""
+		Local $bLeftOk = ($sPrev = "" Or $sPrev = '"' Or $sPrev = " " Or $sPrev = @TAB)
+		Local $bRightOk = ($sNext = "" Or $sNext = '"' Or $sNext = " " Or $sNext = @TAB)
+		If $bLeftOk And $bRightOk Then
+			Local $bWasQuoted = ($sPrev = '"' And $sNext = '"')
+			Local $sRepl = $bWasQuoted ? $__au3dap_ShadowEntry : __au3dap_FormatShadowArg(False)
+			$sText = StringLeft($sText, $iIdx - 1) & $sRepl & StringMid($sText, $iAfter)
+			Return True
+		EndIf
+		$iSearch = $iIdx + 1
+	WEnd
+	Return False
+EndFunc
+
+Func __au3dap_RewriteAutoItArgs(ByRef $sArgs, $iStartPos, $bAllowBasename, $sWorkingDir)
+	Local $iLen = StringLen($sArgs)
+	Local $iPos = $iStartPos
+	Local $bWdOk = $bAllowBasename And __au3dap_WorkingDirMatchesEntry($sWorkingDir)
+
+	While $iPos <= $iLen
+		While $iPos <= $iLen
+			Local $sWs = StringMid($sArgs, $iPos, 1)
+			If $sWs <> " " And $sWs <> @TAB Then ExitLoop
+			$iPos += 1
+		WEnd
+		If $iPos > $iLen Then ExitLoop
+
+		Local $iTokStart = $iPos
+		Local $bQuoted = False
+		Local $sTokVal = ""
+		Local $iTokEnd = $iPos
+
+		If StringMid($sArgs, $iPos, 1) = '"' Then
+			$bQuoted = True
+			$iPos += 1
+			Local $iClose = StringInStr($sArgs, '"', 1, 1, $iPos)
+			If $iClose > 0 Then
+				$sTokVal = StringMid($sArgs, $iPos, $iClose - $iPos)
+				$iTokEnd = $iClose
+				$iPos = $iClose + 1
+			Else
+				$sTokVal = StringMid($sArgs, $iPos)
+				$iTokEnd = $iLen
+				$iPos = $iLen + 1
+			EndIf
+		Else
+			While $iPos <= $iLen
+				Local $sCh = StringMid($sArgs, $iPos, 1)
+				If $sCh = " " Or $sCh = @TAB Then ExitLoop
+				$iPos += 1
+			WEnd
+			$iTokEnd = $iPos - 1
+			$sTokVal = StringMid($sArgs, $iTokStart, $iTokEnd - $iTokStart + 1)
+		EndIf
+
+		Local $sLowTok = StringLower(StringStripWS($sTokVal, 3))
+		If $sLowTok = "/autoit3executeline" Then
+			Return False
+		EndIf
+		If (Not $bQuoted And StringLeft($sLowTok, 1) = "/") Or $sLowTok = "/errorstdout" Or $sLowTok = "/autoit3executescript" Or $sLowTok = "/restart" Then
+			ContinueLoop
+		EndIf
+
+		Local $sNormTok = __au3dap_NormPath($sTokVal)
+		If $sNormTok = "" Then ExitLoop
+
+		If StringCompare($sNormTok, $__au3dap_ShadowEntryNorm, 0) = 0 Then
+			Return True
+		EndIf
+
+		Local $bMatched = (StringCompare($sNormTok, $__au3dap_OrigEntryNorm, 0) = 0)
+		If Not $bMatched And $bWdOk Then
+			$bMatched = __au3dap_IsSelfBaseName($sNormTok)
+		EndIf
+
+		If $bMatched Then
+			Local $sRepl = __au3dap_FormatShadowArg($bQuoted)
+			$sArgs = StringLeft($sArgs, $iTokStart - 1) & $sRepl & StringMid($sArgs, $iTokEnd + 1)
+			Return True
+		EndIf
+
+		; First non-flag argument is another script; do not rewrite user data arguments.
+		ExitLoop
+	WEnd
+
+	Return False
+EndFunc
+
+Func __au3dap_RewriteElevationArgs(ByRef $sFilename, ByRef $sParameters, $sWorkingDir, $sVerb)
+	If Not $__au3dap_FollowElevation Then Return False
+	If IsKeyword($sVerb) Or IsKeyword($sFilename) Then Return False
+	Local $sCleanVerb = StringLower(StringStripWS(String($sVerb), 3))
+	If $sCleanVerb <> "runas" And $sCleanVerb <> "runasuser" Then Return False
+	If $__au3dap_OrigEntryNorm = "" Or $__au3dap_ShadowEntryNorm = "" Then Return False
+
+	Local $bSelf = False
+	Local $sNormFile = __au3dap_NormPath($sFilename)
+	Local $bIsAutoIt = __au3dap_IsAutoItExe($sNormFile)
+
+	; Case 1: ShellExecute(@ScriptFullPath | @ScriptName, $args, $dir, "runas" | "runasuser")
+	If StringCompare($sNormFile, $__au3dap_OrigEntryNorm, 0) = 0 Then
 		$sFilename = $__au3dap_ShadowEntry
 		$bSelf = True
-	ElseIf StringCompare($sCleanFile, $__au3dap_ShadowEntry, 0) = 0 Then
+	ElseIf StringCompare($sNormFile, $__au3dap_ShadowEntryNorm, 0) = 0 Then
+		$bSelf = True
+	ElseIf __au3dap_WorkingDirMatchesEntry($sWorkingDir) And __au3dap_IsSelfBaseName($sNormFile) Then
+		$sFilename = $__au3dap_ShadowEntry
+		$bSelf = True
+	EndIf
+
+	; Case 2: ShellExecute(@AutoItExe, '..."<origEntry|@ScriptName>"...', $dir, "runas" | "runasuser")
+	If Not $bSelf And Not IsKeyword($sParameters) And String($sParameters) <> "" Then
+		Local $sParams = String($sParameters)
+		If $bIsAutoIt And __au3dap_RewriteAutoItArgs($sParams, 1, True, $sWorkingDir) Then
+			$sParameters = $sParams
+			$bSelf = True
+		ElseIf __au3dap_ReplaceOrigPathSpan($sParams) Then
+			$sParameters = $sParams
+			$bSelf = True
+		EndIf
+	EndIf
+
+	If $bSelf And $__au3dap_Connected Then
+		__au3dap_SendJson('{"type":"elevating","pid":' & @AutoItPID & '}')
+	EndIf
+	Return $bSelf
+EndFunc
+
+Func __au3dap_RewriteRunAsArgs(ByRef $sProgram, $sWorkingDir)
+	If Not $__au3dap_FollowElevation Then Return False
+	If IsKeyword($sProgram) Then Return False
+	If $__au3dap_OrigEntryNorm = "" Or $__au3dap_ShadowEntryNorm = "" Then Return False
+
+	Local $sCmd = String($sProgram)
+	Local $iLen = StringLen($sCmd)
+	If $iLen = 0 Then Return False
+
+	Local $iPos = 1
+	While $iPos <= $iLen
+		Local $sWs = StringMid($sCmd, $iPos, 1)
+		If $sWs <> " " And $sWs <> @TAB Then ExitLoop
+		$iPos += 1
+	WEnd
+	If $iPos > $iLen Then Return False
+
+	Local $sExe = ""
+	Local $iArgsStart = 0
+
+	If StringMid($sCmd, $iPos, 1) = '"' Then
+		Local $iClose = StringInStr($sCmd, '"', 1, 1, $iPos + 1)
+		If $iClose > 0 Then
+			$sExe = StringMid($sCmd, $iPos + 1, $iClose - $iPos - 1)
+			$iArgsStart = $iClose + 1
+		Else
+			$sExe = StringMid($sCmd, $iPos + 1)
+			$iArgsStart = $iLen + 1
+		EndIf
+	Else
+		Local $sAiExe = @AutoItExe
+		Local $iAiLen = StringLen($sAiExe)
+		If $iAiLen > 0 And StringCompare(StringMid($sCmd, $iPos, $iAiLen), $sAiExe, 0) = 0 Then
+			Local $iAfterAi = $iPos + $iAiLen
+			Local $sNextAi = ($iAfterAi <= $iLen) ? StringMid($sCmd, $iAfterAi, 1) : ""
+			If $sNextAi = "" Or $sNextAi = " " Or $sNextAi = @TAB Then
+				$sExe = StringMid($sCmd, $iPos, $iAiLen)
+				$iArgsStart = $iAfterAi
+			EndIf
+		EndIf
+		If $iArgsStart = 0 Then
+			Local $iExePos = StringInStr($sCmd, ".exe", 0, 1, $iPos)
+			If $iExePos > 0 Then
+				Local $iAfterExe = $iExePos + 4
+				Local $sNextExe = ($iAfterExe <= $iLen) ? StringMid($sCmd, $iAfterExe, 1) : ""
+				If $sNextExe = "" Or $sNextExe = " " Or $sNextExe = @TAB Then
+					Local $sCandExe = StringMid($sCmd, $iPos, $iAfterExe - $iPos)
+					If __au3dap_IsAutoItExe($sCandExe) Then
+						$sExe = $sCandExe
+						$iArgsStart = $iAfterExe
+					EndIf
+				EndIf
+			EndIf
+		EndIf
+		If $iArgsStart = 0 Then
+			Local $iEnd = $iPos
+			While $iEnd <= $iLen
+				Local $sCh = StringMid($sCmd, $iEnd, 1)
+				If $sCh = " " Or $sCh = @TAB Then ExitLoop
+				$iEnd += 1
+			WEnd
+			$sExe = StringMid($sCmd, $iPos, $iEnd - $iPos)
+			$iArgsStart = $iEnd
+		EndIf
+	EndIf
+
+	Local $bSelf = False
+	If __au3dap_IsAutoItExe($sExe) And $iArgsStart <= $iLen Then
+		If __au3dap_RewriteAutoItArgs($sCmd, $iArgsStart, True, $sWorkingDir) Then
+			$sProgram = $sCmd
+			$bSelf = True
+		EndIf
+	EndIf
+
+	If Not $bSelf And __au3dap_ReplaceOrigPathSpan($sCmd) Then
+		$sProgram = $sCmd
 		$bSelf = True
 	EndIf
 
@@ -291,8 +561,9 @@ EndFunc
 
 Func __au3dap_ShellExecute($sFilename, $sParameters = "", $sWorkingDir = "", $sVerb = "", $iShowFlag = @SW_SHOW)
 	Local $iNum = @NumParams
+	Local $bElev = False
 	If $iNum >= 4 Then
-		__au3dap_RewriteElevationArgs($sFilename, $sParameters, $sVerb)
+		$bElev = __au3dap_RewriteElevationArgs($sFilename, $sParameters, $sWorkingDir, $sVerb)
 	EndIf
 	Local $r
 	Switch $iNum
@@ -307,13 +578,19 @@ Func __au3dap_ShellExecute($sFilename, $sParameters = "", $sWorkingDir = "", $sV
 		Case Else
 			$r = ShellExecute($sFilename, $sParameters, $sWorkingDir, $sVerb, $iShowFlag)
 	EndSwitch
-	Return SetError(@error, @extended, $r)
+	Local $iErr = @error
+	Local $iExt = @extended
+	If $bElev And ($iErr <> 0 Or $r = 0) And $__au3dap_Connected Then
+		__au3dap_SendJson('{"type":"elevate_failed","pid":' & @AutoItPID & ',"error":' & $iErr & '}')
+	EndIf
+	Return SetError($iErr, $iExt, $r)
 EndFunc
 
 Func __au3dap_ShellExecuteWait($sFilename, $sParameters = "", $sWorkingDir = "", $sVerb = "", $iShowFlag = @SW_SHOW)
 	Local $iNum = @NumParams
+	Local $bElev = False
 	If $iNum >= 4 Then
-		__au3dap_RewriteElevationArgs($sFilename, $sParameters, $sVerb)
+		$bElev = __au3dap_RewriteElevationArgs($sFilename, $sParameters, $sWorkingDir, $sVerb)
 	EndIf
 	Local $r
 	Switch $iNum
@@ -328,7 +605,56 @@ Func __au3dap_ShellExecuteWait($sFilename, $sParameters = "", $sWorkingDir = "",
 		Case Else
 			$r = ShellExecuteWait($sFilename, $sParameters, $sWorkingDir, $sVerb, $iShowFlag)
 	EndSwitch
-	Return SetError(@error, @extended, $r)
+	Local $iErr = @error
+	Local $iExt = @extended
+	If $bElev And $iErr <> 0 And $__au3dap_Connected Then
+		__au3dap_SendJson('{"type":"elevate_failed","pid":' & @AutoItPID & ',"error":' & $iErr & '}')
+	EndIf
+	Return SetError($iErr, $iExt, $r)
+EndFunc
+
+Func __au3dap_RunAs($sUser, $sDomain, $sPass, $iLogonFlag, $sProgram, $sWorkingDir = "", $iShowFlag = @SW_SHOW, $iOptFlag = 0)
+	Local $iNum = @NumParams
+	Local $bElev = __au3dap_RewriteRunAsArgs($sProgram, $sWorkingDir)
+	Local $r
+	Switch $iNum
+		Case 5
+			$r = RunAs($sUser, $sDomain, $sPass, $iLogonFlag, $sProgram)
+		Case 6
+			$r = RunAs($sUser, $sDomain, $sPass, $iLogonFlag, $sProgram, $sWorkingDir)
+		Case 7
+			$r = RunAs($sUser, $sDomain, $sPass, $iLogonFlag, $sProgram, $sWorkingDir, $iShowFlag)
+		Case Else
+			$r = RunAs($sUser, $sDomain, $sPass, $iLogonFlag, $sProgram, $sWorkingDir, $iShowFlag, $iOptFlag)
+	EndSwitch
+	Local $iErr = @error
+	Local $iExt = @extended
+	If $bElev And ($iErr <> 0 Or $r = 0) And $__au3dap_Connected Then
+		__au3dap_SendJson('{"type":"elevate_failed","pid":' & @AutoItPID & ',"error":' & $iErr & '}')
+	EndIf
+	Return SetError($iErr, $iExt, $r)
+EndFunc
+
+Func __au3dap_RunAsWait($sUser, $sDomain, $sPass, $iLogonFlag, $sProgram, $sWorkingDir = "", $iShowFlag = @SW_SHOW, $iOptFlag = 0)
+	Local $iNum = @NumParams
+	Local $bElev = __au3dap_RewriteRunAsArgs($sProgram, $sWorkingDir)
+	Local $r
+	Switch $iNum
+		Case 5
+			$r = RunAsWait($sUser, $sDomain, $sPass, $iLogonFlag, $sProgram)
+		Case 6
+			$r = RunAsWait($sUser, $sDomain, $sPass, $iLogonFlag, $sProgram, $sWorkingDir)
+		Case 7
+			$r = RunAsWait($sUser, $sDomain, $sPass, $iLogonFlag, $sProgram, $sWorkingDir, $iShowFlag)
+		Case Else
+			$r = RunAsWait($sUser, $sDomain, $sPass, $iLogonFlag, $sProgram, $sWorkingDir, $iShowFlag, $iOptFlag)
+	EndSwitch
+	Local $iErr = @error
+	Local $iExt = @extended
+	If $bElev And $iErr <> 0 And $__au3dap_Connected Then
+		__au3dap_SendJson('{"type":"elevate_failed","pid":' & @AutoItPID & ',"error":' & $iErr & '}')
+	EndIf
+	Return SetError($iErr, $iExt, $r)
 EndFunc
 
 ; =============================================================================
@@ -1263,7 +1589,7 @@ EndFunc
 Func __au3dap_PipeConnect($sPipeName)
 	Local $hTimer = TimerInit()
 	Local $hPipe = Ptr(-1)
-	While TimerDiff($hTimer) < 10000
+	While TimerDiff($hTimer) < 15000
 		; GENERIC_READ | GENERIC_WRITE = 0xC0000000, OPEN_EXISTING = 3
 		Local $aRet = DllCall($__au3dap_Kernel32, "handle", "CreateFileW", _
 			"wstr", $sPipeName, _

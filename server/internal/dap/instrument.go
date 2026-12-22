@@ -804,7 +804,8 @@ func (in *instrumenter) emitDirective(sb *shadowBuilder, pf *parsedFileInfo, stm
 
 // rewriteTokensText extracts the exact raw source slice covered by stmt and applies token-level
 // rewrites for macros (@ScriptDir, @ScriptFullPath, @ScriptName, @ScriptLineNumber) and
-// wrapped built-in calls (ConsoleWrite, ConsoleWriteError, ShellExecute, ShellExecuteWait).
+// wrapped built-in calls (ConsoleWrite, ConsoleWriteError, ShellExecute, ShellExecuteWait,
+// RunAs, RunAsWait).
 func (in *instrumenter) rewriteTokensText(source string, stmt []lexer.Token, isFuncHeaderStmt bool) string {
 	if len(stmt) == 0 {
 		return ""
@@ -881,6 +882,14 @@ func (in *instrumenter) tokenReplacement(stmt []lexer.Token, idx int, funcNameTo
 		case "shellexecutewait":
 			if in.opts.FollowElevation {
 				return "__au3dap_ShellExecuteWait", true
+			}
+		case "runas":
+			if in.opts.FollowElevation {
+				return "__au3dap_RunAs", true
+			}
+		case "runaswait":
+			if in.opts.FollowElevation {
+				return "__au3dap_RunAsWait", true
 			}
 		}
 	}

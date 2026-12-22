@@ -96,7 +96,7 @@ mkdir -p bin
 cd server
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build \
   -trimpath \
-  -ldflags="-s -w -X main.version=0.2.1" \
+  -ldflags="-s -w -X main.version=0.2.2" \
   -o ../bin/autoit-lsp.exe \
   ./cmd/autoit-lsp
 ```
@@ -117,7 +117,7 @@ The `autoit-lsp` binary accepts the following flags:
 
 | Flag | Description |
 | :--- | :--- |
-| `--version` | Prints the server version (e.g., `autoit-lsp 0.2.1`) and exits |
+| `--version` | Prints the server version (e.g., `autoit-lsp 0.2.2`) and exits |
 | `--stdio` | Explicitly runs in LSP mode over stdio (default mode) |
 | `--dap` | Runs as a Debug Adapter Protocol (DAP 1.x) interactive debugger over stdio (can be combined with `--log-file`) |
 | `--log-file <path>` | Appends server logs to the given file (defaults to `stderr`, captured by VS Code's `AutoIt LSP (Go)` output channel in LSP mode) |
@@ -161,7 +161,7 @@ npx @vscode/vsce ls
 
 # Build the client and package the .vsix
 npm run build
-npx @vscode/vsce package --out autoit-lsp-go-0.2.1.vsix
+npx @vscode/vsce package --out autoit-lsp-go-0.2.2.vsix
 ```
 
 > You can also run `npm run package` (equivalent to `npm run build && vsce package`).
@@ -173,7 +173,7 @@ Verification checklist:
 Local install test:
 
 ```bash
-code --install-extension autoit-lsp-go-0.2.1.vsix --force
+code --install-extension autoit-lsp-go-0.2.2.vsix --force
 ```
 
 ---
@@ -199,10 +199,10 @@ The repository includes a real VS Code E2E suite powered by `@vscode/test-electr
 
 ```bash
 # Run against a specific VSIX path
-npm run test:e2e:vsix -- --vsix ./autoit-lsp-go-0.2.1.vsix
+npm run test:e2e:vsix -- --vsix ./autoit-lsp-go-0.2.2.vsix
 
 # Or via environment variable (auto-discovers autoit-lsp-go-*.vsix in repo root or vsix-artifact/ if omitted)
-VSIX_PATH=./autoit-lsp-go-0.2.1.vsix npm run test:e2e:vsix
+VSIX_PATH=./autoit-lsp-go-0.2.2.vsix npm run test:e2e:vsix
 ```
 
 > **Note**: Because the packaged VSIX ships Windows `autoit-lsp.exe`, run this suite on Windows. On headless Linux, run under `xvfb-run` with a matching Linux binary.

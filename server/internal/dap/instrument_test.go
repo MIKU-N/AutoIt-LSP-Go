@@ -962,3 +962,123 @@ func TestInstrumentEntryFunctionNotFound(t *testing.T) {
 		}
 	}
 }
+
+func TestInstrumentCrossUserElevationWrappingAndUserIncludeShadowing(t *testing.T) {
+	tmp := t.TempDir()
+	projDir := filepath.Join(tmp, "proj")
+	userIncDir := filepath.Join(tmp, "hkcu_user_includes")
+	userIncSubDir := filepath.Join(userIncDir, "sub")
+	stdDir := filepath.Join(tmp, "stdinclude")
+	for _, d := range []string{projDir, userIncSubDir, stdDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	stdArray := filepath.Join(stdDir, "Array.au3")
+	userLib := filepath.Join(userIncDir, "MyUserLib.au3")
+	userSubLib := filepath.Join(userIncSubDir, "SubLib.au3")
+	entry := filepath.Join(projDir, "elev_cross.au3")
+
+	mustWrite := func(p, content string) {
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mustWrite(stdArray, "#include-once\nFunc _ArrayDisplay($a)\n\tReturn 1\nEndFunc\n")
+	mustWrite(userSubLib, "#include-once\nGlobal $gSubVal = 7\n")
+	mustWrite(userLib, "#include-once\n#include \"sub/SubLib.au3\"\nFunc UserHelper()\n\tReturn $gSubVal\nEndFunc\n")
+	mustWrite(entry, strings.Join([]string{
+		`Opt("MustDeclareVars", 1)`,
+		`#include <Array.au3>`,
+		`#include <MyUserLib.au3>`,
+		`Global $gRes = UserHelper()`,
+		`ShellExecute(@AutoItExe, '"' & @ScriptName & '"', @ScriptDir, "runas")`,
+		`ShellExecute(@ScriptName, "", @ScriptDir, "runasuser")`,
+		`ShellExecuteWait(@AutoItExe, '/AutoIt3ExecuteScript "' & @ScriptName & '"', @ScriptDir, "runas")`,
+		`ShellExecute(@AutoItExe, "C:/mixed/slashes/elev_cross.au3", "", "runasuser")`,
+		`RunAs("AdminB", ".", "pass", 0, '"' & @AutoItExe & '" "' & @ScriptFullPath & '"', @ScriptDir)`,
+		`RunAsWait("OperatorC", "", "pass", 0, '"' & @AutoItExe & '" "' & @ScriptName & '"', @ScriptDir)`,
+		`$oProc.RunAs("ignored")`,
+		`$oProc.RunAsWait("ignored")`,
+		`Func CustomWrapper()`,
+		`	Return 1`,
+		`EndFunc`,
+	}, "\n"))
+
+	planFollow, err := Instrument(InstrumentOptions{
+		EntryFile:       entry,
+		ShadowDir:       filepath.Join(tmp, "shadow_follow"),
+		PipeName:        `\\.\pipe\autoit-dap-cu1`,
+		SessionToken:    "cu1",
+		IncludeDirs:     []string{userIncDir, stdDir},
+		StdIncludeDir:   stdDir,
+		JustMyCode:      true,
+		FollowElevation: true,
+	})
+	if err != nil {
+		t.Fatalf("Instrument(FollowElevation=true) failed: %v", err)
+	}
+	assertValidShadowFiles(t, planFollow)
+
+	// Verify HKCU UserIncludeDirs files (including transitive sub-includes) ARE shadowed even when JustMyCode=true,
+	// while StdIncludeDir (Array.au3) is NOT shadowed.
+	if _, hasStd := planFollow.FileIDByPath[workspace.CanonicalPath(stdArray)]; hasStd {
+		t.Error("Array.au3 in StdIncludeDir must not be instrumented when JustMyCode=true")
+	}
+	userLibID, hasUserLib := planFollow.FileIDByPath[workspace.CanonicalPath(userLib)]
+	if !hasUserLib {
+		t.Fatal("HKCU UserIncludeDir file MyUserLib.au3 MUST be shadowed into ShadowDir when JustMyCode=true")
+	}
+	userSubID, hasUserSub := planFollow.FileIDByPath[workspace.CanonicalPath(userSubLib)]
+	if !hasUserSub {
+		t.Fatal("transitive include sub/SubLib.au3 inside UserIncludeDir MUST be shadowed into ShadowDir")
+	}
+
+	shadowEntry := readShadowText(t, planFollow.ShadowEntryPath)
+	mustHave := []string{
+		`#include <Array.au3>`,
+		fmt.Sprintf(`#include "f%d_MyUserLib.au3"`, userLibID),
+		`__au3dap_ShellExecute(@AutoItExe, '"' & "elev_cross.au3" & '"', ` + quoteAutoItString(projDir) + `, "runas")`,
+		`__au3dap_ShellExecute("elev_cross.au3", "", ` + quoteAutoItString(projDir) + `, "runasuser")`,
+		`__au3dap_ShellExecuteWait(@AutoItExe, '/AutoIt3ExecuteScript "' & "elev_cross.au3" & '"', ` + quoteAutoItString(projDir) + `, "runas")`,
+		`__au3dap_ShellExecute(@AutoItExe, "C:/mixed/slashes/elev_cross.au3", "", "runasuser")`,
+		`__au3dap_RunAs("AdminB", ".", "pass", 0, '"' & @AutoItExe & '" "' & ` + quoteAutoItString(entry) + ` & '"', ` + quoteAutoItString(projDir) + `)`,
+		`__au3dap_RunAsWait("OperatorC", "", "pass", 0, '"' & @AutoItExe & '" "' & "elev_cross.au3" & '"', ` + quoteAutoItString(projDir) + `)`,
+		`$oProc.RunAs("ignored")`,
+		`$oProc.RunAsWait("ignored")`,
+	}
+	for _, needle := range mustHave {
+		if !strings.Contains(shadowEntry, needle) {
+			t.Errorf("shadow entry missing %q\n--- shadow ---\n%s", needle, shadowEntry)
+		}
+	}
+
+	shadowUserLib := readShadowText(t, planFollow.Files[userLibID].ShadowPath)
+	if !strings.Contains(shadowUserLib, fmt.Sprintf(`#include "f%d_SubLib.au3"`, userSubID)) {
+		t.Errorf("shadowed MyUserLib.au3 did not rewrite sub/SubLib.au3 include\n%s", shadowUserLib)
+	}
+
+	// When FollowElevation=false, RunAs / RunAsWait / ShellExecute / ShellExecuteWait must NOT be wrapped.
+	planNoFollow, err := Instrument(InstrumentOptions{
+		EntryFile:       entry,
+		ShadowDir:       filepath.Join(tmp, "shadow_nofollow"),
+		PipeName:        `\\.\pipe\autoit-dap-cu2`,
+		SessionToken:    "cu2",
+		IncludeDirs:     []string{userIncDir, stdDir},
+		StdIncludeDir:   stdDir,
+		JustMyCode:      true,
+		FollowElevation: false,
+	})
+	if err != nil {
+		t.Fatalf("Instrument(FollowElevation=false) failed: %v", err)
+	}
+	assertValidShadowFiles(t, planNoFollow)
+	shadowNoFollow := readShadowText(t, planNoFollow.ShadowEntryPath)
+	for _, forbidden := range []string{"__au3dap_ShellExecute", "__au3dap_RunAs"} {
+		if strings.Contains(shadowNoFollow, forbidden) {
+			t.Errorf("must not wrap %s when FollowElevation=false\n%s", forbidden, shadowNoFollow)
+		}
+	}
+}

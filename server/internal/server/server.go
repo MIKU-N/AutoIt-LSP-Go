@@ -50,9 +50,10 @@ func parseLogLevel(raw string) logLevel {
 
 // Options configures a new AutoIt3 LSP Server instance.
 type Options struct {
-	Version  string
-	Logger   *log.Logger
-	ExecFunc func(ctx context.Context, exe string, args []string, dir string) ([]byte, error)
+	Version   string
+	Logger    *log.Logger
+	LogToFile bool
+	ExecFunc  func(ctx context.Context, exe string, args []string, dir string) ([]byte, error)
 }
 
 // Settings mirrors the `autoit` configuration payload sent by the VS Code client
@@ -182,9 +183,10 @@ func normalizeSettings(s Settings) Settings {
 
 // Server implements protocol.Handler for the AutoIt3 LSP 3.17 language server.
 type Server struct {
-	version  string
-	logger   *log.Logger
-	execFunc func(ctx context.Context, exe string, args []string, dir string) ([]byte, error)
+	version   string
+	logger    *log.Logger
+	logToFile bool
+	execFunc  func(ctx context.Context, exe string, args []string, dir string) ([]byte, error)
 
 	builtins *builtins.Registry
 	ws       *workspace.Workspace
@@ -225,7 +227,7 @@ type Server struct {
 func New(opts Options) *Server {
 	ver := strings.TrimSpace(opts.Version)
 	if ver == "" {
-		ver = "0.2.1"
+		ver = "0.2.2"
 	}
 	logger := opts.Logger
 	if logger == nil {
@@ -244,6 +246,7 @@ func New(opts Options) *Server {
 	s := &Server{
 		version:    ver,
 		logger:     logger,
+		logToFile:  opts.LogToFile,
 		execFunc:   opts.ExecFunc,
 		builtins:   builtins.Default(),
 		ws:         ws,
@@ -1060,6 +1063,10 @@ func fileExists(p string) bool {
 	return err == nil && !info.IsDir()
 }
 
+func (s *Server) logError(format string, args ...any) {
+	s.logAt(logLevelError, "ERROR", format, args...)
+}
+
 func (s *Server) logWarn(format string, args ...any) {
 	s.logAt(logLevelWarn, "WARN", format, args...)
 }
@@ -1072,6 +1079,21 @@ func (s *Server) logDebug(format string, args ...any) {
 	s.logAt(logLevelDebug, "DEBUG", format, args...)
 }
 
+func logLevelToMessageType(lvl logLevel) protocol.MessageType {
+	switch lvl {
+	case logLevelError:
+		return protocol.MessageTypeError
+	case logLevelWarn:
+		return protocol.MessageTypeWarning
+	case logLevelInfo:
+		return protocol.MessageTypeInfo
+	case logLevelDebug:
+		return protocol.MessageTypeDebug
+	default:
+		return protocol.MessageTypeLog
+	}
+}
+
 func (s *Server) logAt(lvl logLevel, tag, format string, args ...any) {
 	s.stateMu.RLock()
 	cur := s.logLvl
@@ -1079,7 +1101,20 @@ func (s *Server) logAt(lvl logLevel, tag, format string, args ...any) {
 	if lvl > cur {
 		return
 	}
-	if s.logger != nil {
-		s.logger.Printf("%s %s", tag, fmt.Sprintf(format, args...))
+
+	msg := fmt.Sprintf(format, args...)
+	conn := s.getConn()
+	var notifyErr error
+	if conn != nil {
+		notifyErr = conn.LogMessage(logLevelToMessageType(lvl), msg)
+	}
+
+	// Only write to s.logger when writing to a dedicated log file, when no LSP
+	// transport is attached (startup/shutdown/standalone), or when sending an
+	// ERROR over the LSP transport failed. Never mirror INFO/WARN/DEBUG to stderr
+	// while connected because vscode-languageclient@12 routes all stderr lines to
+	// LogOutputChannel.error ([error]).
+	if s.logger != nil && (s.logToFile || conn == nil || (lvl == logLevelError && notifyErr != nil)) {
+		s.logger.Printf("%s %s", tag, msg)
 	}
 }

@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"os"
 	"os/exec"
 	"runtime"
 	"strconv"
@@ -25,6 +27,83 @@ var (
 	shell32DLL        = windows.NewLazySystemDLL("shell32.dll")
 	procShellExecuteW = shell32DLL.NewProc("ShellExecuteW")
 )
+
+// createShadowDir creates the per-session shadow directory for instrumented scripts.
+// When crossUser is true, it prefers %ProgramData%\autoit-dap-* (outside User A's
+// private profile, avoiding EFS/profile ACL barriers during Over-the-Shoulder UAC,
+// "runasuser", or RunAs/RunAsWait handoffs), falling back to os.MkdirTemp if
+// %ProgramData% is unavailable, and applies a protected inheritable DACL granting
+// read/execute access to Authenticated Users (AU) while restricting modification
+// and deletion to SYSTEM, Administrators, and the current user.
+func createShadowDir(crossUser bool, logger *log.Logger) (string, error) {
+	if !crossUser {
+		return os.MkdirTemp("", "autoit-dap-*")
+	}
+
+	var dir string
+	var err error
+	tried := ""
+	for _, envKey := range []string{"ProgramData", "ALLUSERSPROFILE"} {
+		base := strings.TrimSpace(os.Getenv(envKey))
+		if base == "" || strings.EqualFold(base, tried) {
+			continue
+		}
+		tried = base
+		dir, err = os.MkdirTemp(base, "autoit-dap-*")
+		if err == nil {
+			break
+		}
+		if logger != nil {
+			logger.Printf("DEBUG failed to create shadow directory under %%%s%% (%q): %v", envKey, base, err)
+		}
+	}
+	if dir == "" {
+		dir, err = os.MkdirTemp("", "autoit-dap-*")
+		if err != nil {
+			return "", err
+		}
+	}
+
+	if aclErr := applyShadowDirCrossUserACL(dir); aclErr != nil && logger != nil {
+		logger.Printf("WARN failed to apply cross-user read ACL to shadow directory %q: %v", dir, aclErr)
+	}
+	return dir, nil
+}
+
+func applyShadowDirCrossUserACL(dir string) error {
+	sidStr, err := currentUserSIDString()
+	if err != nil {
+		return err
+	}
+
+	sddl := fmt.Sprintf("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;%s)(A;OICI;GRGX;;;AU)", sidStr)
+	sd, err := windows.SecurityDescriptorFromString(sddl)
+	if err != nil {
+		return fmt.Errorf("build shadow dir security descriptor: %w", err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return fmt.Errorf("extract shadow dir DACL: %w", err)
+	}
+	if dacl == nil {
+		return errors.New("shadow dir security descriptor has nil DACL")
+	}
+
+	err = windows.SetNamedSecurityInfo(
+		dir,
+		windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+		nil,
+		nil,
+		dacl,
+		nil,
+	)
+	runtime.KeepAlive(sd)
+	if err != nil {
+		return fmt.Errorf("SetNamedSecurityInfo(%s): %w", dir, err)
+	}
+	return nil
+}
 
 func startPlatformProcess(ctx context.Context, cfg processConfig) (runningProcess, error) {
 	if cfg.RunAsAdmin {

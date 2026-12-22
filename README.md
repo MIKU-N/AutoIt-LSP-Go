@@ -21,7 +21,7 @@ An AutoIt3 LSP extension for VS Code, implemented in Go. Powered by a standalone
 2. In Visual Studio Code, press `Ctrl+Shift+X` to open the Extensions view, click `...` in the top-right corner, and choose **Install from VSIX...** (or install from the terminal):
 
    ```bash
-   code --install-extension autoit-lsp-go-0.2.1.vsix
+   code --install-extension autoit-lsp-go-0.2.2.vsix
    ```
 
 3. Open any `.au3` file — the extension activates automatically on demand.

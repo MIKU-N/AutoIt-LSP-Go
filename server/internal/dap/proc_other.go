@@ -8,12 +8,22 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"os"
 	"os/exec"
 	"sync"
 	"syscall"
 
 	"github.com/MIKU-N/AutoIt-LSP-Go/server/internal/au3check"
 )
+
+func createShadowDir(_ bool, _ *log.Logger) (string, error) {
+	return os.MkdirTemp("", "autoit-dap-*")
+}
+
+func applyShadowDirCrossUserACL(_ string) error {
+	return nil
+}
 
 func startPlatformProcess(_ context.Context, cfg processConfig) (runningProcess, error) {
 	if cfg.RunAsAdmin {

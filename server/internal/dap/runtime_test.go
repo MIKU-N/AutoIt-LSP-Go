@@ -70,6 +70,8 @@ func TestRuntimeScriptParsesZeroErrorsAndMustDeclareVarsSafe(t *testing.T) {
 		"__au3dap_consolewriteerror",
 		"__au3dap_shellexecute",
 		"__au3dap_shellexecutewait",
+		"__au3dap_runas",
+		"__au3dap_runaswait",
 		"__au3dap_onexit",
 	}
 	for _, req := range requiredFuncs {
@@ -186,7 +188,10 @@ func TestRuntimeScriptProtocolAndWin32PipeContract(t *testing.T) {
 		`OnAutoItExitRegister("__au3dap_OnExit")`,
 		// Runtime -> DAP message types and confirmed valueType field
 		`"type":"hello"`,
+		`"user":`,
+		`@UserName`,
 		`"type":"elevating"`,
+		`"type":"elevate_failed"`,
 		`"type":"stopped"`,
 		`"type":"output"`,
 		`"type":"vars"`,
@@ -194,6 +199,13 @@ func TestRuntimeScriptProtocolAndWin32PipeContract(t *testing.T) {
 		`"type":"setvar"`,
 		`"type":"exited"`,
 		`"valueType":`,
+		// Cross-user elevation support
+		`"runas"`,
+		`"runasuser"`,
+		`/autoit3executescript`,
+		`RunAs(`,
+		`RunAsWait(`,
+		`TimerDiff($hTimer) < 15000`,
 		// DAP -> Runtime commands
 		`Case "config"`,
 		`Case "setBreakpoints"`,
@@ -223,5 +235,41 @@ func TestRuntimeScriptProtocolAndWin32PipeContract(t *testing.T) {
 		if !strings.Contains(src, needle) {
 			t.Errorf("au3dap_runtime.au3 missing expected contract token %q", needle)
 		}
+	}
+}
+
+func TestRuntimeScriptCrossUserElevationGuards(t *testing.T) {
+	src := RuntimeScript()
+
+	// Ensure __au3dap_RewriteElevationArgs accepts $sWorkingDir and handles both runas & runasuser.
+	if !strings.Contains(src, "Func __au3dap_RewriteElevationArgs(ByRef $sFilename, ByRef $sParameters, $sWorkingDir, $sVerb)") {
+		t.Error("__au3dap_RewriteElevationArgs must accept $sWorkingDir to match @ScriptName relative launches")
+	}
+	if !strings.Contains(src, `If $sCleanVerb <> "runas" And $sCleanVerb <> "runasuser" Then Return False`) {
+		t.Error("__au3dap_RewriteElevationArgs must support both \"runas\" and \"runasuser\" verbs")
+	}
+
+	// Ensure slash normalization, basename matching, and RunAs(Wait) rewriting helpers are present.
+	for _, helper := range []string{
+		"Func __au3dap_NormPath(",
+		"Func __au3dap_WorkingDirMatchesEntry(",
+		"Func __au3dap_IsSelfBaseName(",
+		"Func __au3dap_RewriteAutoItArgs(",
+		"Func __au3dap_RewriteRunAsArgs(",
+		"Func __au3dap_RunAs(",
+		"Func __au3dap_RunAsWait(",
+	} {
+		if !strings.Contains(src, helper) {
+			t.Errorf("au3dap_runtime.au3 missing cross-user elevation helper %q", helper)
+		}
+	}
+
+	// ShellExecuteWait / RunAsWait return 0 on successful exit code 0, so only @error <> 0 indicates failure.
+	// Verify __au3dap_ShellExecuteWait and __au3dap_RunAsWait preserve @error/@extended across SendJson.
+	if strings.Count(src, `Return SetError($iErr, $iExt, $r)`) < 4 {
+		t.Error("ShellExecute/ShellExecuteWait/RunAs/RunAsWait wrappers must preserve @error and @extended across elevate_failed SendJson")
+	}
+	if strings.Count(src, `If $bElev And $iErr <> 0 And $__au3dap_Connected Then`) < 2 {
+		t.Error("ShellExecuteWait and RunAsWait must only treat $iErr <> 0 as failure (exit code 0 is success)")
 	}
 }

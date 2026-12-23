@@ -31,10 +31,15 @@ const (
 	DefaultMaxConcurrent = 2
 	// DefaultTimeout is the default timeout for a single AU3Check execution.
 	DefaultTimeout = 15 * time.Second
+	// DefaultMaxOutputBytes caps captured AU3Check stdout+stderr bytes (8 MiB)
+	// so runaway verbose output cannot exhaust server memory.
+	DefaultMaxOutputBytes = 8 * 1024 * 1024
 	// DiagnosticSource is the LSP Diagnostic.Source label emitted for AU3Check diagnostics.
 	DiagnosticSource = "AU3Check"
 
-	cpUTF8 uint32 = 65001
+	defaultWaitDelay    = 3 * time.Second
+	maxLazyLexFileBytes = 4 * 1024 * 1024
+	cpUTF8              = uint32(65001)
 )
 
 var (
@@ -314,7 +319,17 @@ func (r *Runner) Check(ctx context.Context, req CheckRequest) (*Result, error) {
 	decoded := DecodeOutput(rawOut, cfg.OutputCodePage)
 
 	lookup := func(filePath string) *parser.Document {
-		if req.Doc != nil && primaryKey != "" && pathsEqual(filePath, primaryKey) {
+		if primaryKey != "" && pathsEqual(filePath, primaryKey) {
+			if hasLexedData(req.Doc) {
+				return req.Doc
+			}
+			if req.Source != "" && len(req.Source) <= maxLazyLexFileBytes {
+				lexRes := lexer.Lex(req.Source)
+				return &parser.Document{
+					Lines:  lexRes.Lines,
+					Tokens: lexRes.Tokens,
+				}
+			}
 			return req.Doc
 		}
 		if req.LookupDoc != nil {
@@ -361,12 +376,81 @@ func (r *Runner) Check(ctx context.Context, req CheckRequest) (*Result, error) {
 }
 
 func defaultExecFunc(ctx context.Context, exe string, args []string, dir string) ([]byte, error) {
+	return execCommandBounded(ctx, exe, args, dir, DefaultMaxOutputBytes, defaultWaitDelay)
+}
+
+func execCommandBounded(
+	ctx context.Context,
+	exe string,
+	args []string,
+	dir string,
+	maxOutputBytes int,
+	waitDelay time.Duration,
+) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, exe, args...)
 	configureCommand(cmd)
+	if waitDelay > 0 {
+		cmd.WaitDelay = waitDelay
+	}
 	if dir != "" && dirExists(dir) {
 		cmd.Dir = dir
 	}
-	return cmd.CombinedOutput()
+	out := newLimitedBuffer(maxOutputBytes)
+	cmd.Stdout = out
+	cmd.Stderr = out
+	err := cmd.Run()
+	return out.Bytes(), err
+}
+
+// limitedBuffer captures at most limit bytes while silently draining any excess
+// bytes so the child process never blocks on a full pipe.
+type limitedBuffer struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func newLimitedBuffer(limit int) *limitedBuffer {
+	return &limitedBuffer{limit: limit}
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if b.limit <= 0 {
+		if len(p) > 0 {
+			b.truncated = true
+		}
+		return len(p), nil
+	}
+	rem := b.limit - b.buf.Len()
+	if rem <= 0 {
+		if len(p) > 0 {
+			b.truncated = true
+		}
+		return len(p), nil
+	}
+	if len(p) > rem {
+		_, _ = b.buf.Write(p[:rem])
+		b.truncated = true
+		return len(p), nil
+	}
+	_, _ = b.buf.Write(p)
+	return len(p), nil
+}
+
+func (b *limitedBuffer) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Bytes()
+}
+
+func (b *limitedBuffer) Truncated() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.truncated
 }
 
 func dirExists(dir string) bool {
@@ -480,6 +564,11 @@ func ParseOutput(
 			return d
 		}
 		d := lookupDoc(resolvedPath)
+		if !hasLexedData(d) {
+			if lazy := loadEphemeralLexedDoc(resolvedPath); lazy != nil {
+				d = lazy
+			}
+		}
 		docCache[resolvedPath] = d
 		return d
 	}
@@ -496,7 +585,7 @@ func ParseOutput(
 			continue
 		}
 
-		scriptPath := strings.TrimSpace(m[1])
+		scriptPath := strings.Clone(strings.TrimSpace(m[1]))
 		line1, errLine := strconv.Atoi(m[2])
 		col1, errCol := strconv.Atoi(m[3])
 		if errLine != nil || errCol != nil {
@@ -510,7 +599,7 @@ func ParseOutput(
 		if strings.EqualFold(m[4], "warning") {
 			severity = protocol.SeverityWarning
 		}
-		message := strings.TrimSpace(m[5])
+		message := strings.Clone(strings.TrimSpace(m[5]))
 
 		resolvedPath := resolveOutputPath(scriptPath, primaryPath, tempPath, canonicalToKey)
 		if resolvedPath == "" {
@@ -529,6 +618,32 @@ func ParseOutput(
 	}
 
 	return byFile
+}
+
+func hasLexedData(doc *parser.Document) bool {
+	return doc != nil && doc.Lines != nil && len(doc.Tokens) > 0
+}
+
+// loadEphemeralLexedDoc reads and lexes a single on-disk file on demand so
+// compacted or unindexed included files still receive accurate token-span range
+// expansion without retaining their tokens or source in the workspace index.
+func loadEphemeralLexedDoc(filePath string) *parser.Document {
+	if filePath == "" || hasURIScheme(filePath) {
+		return nil
+	}
+	info, err := os.Stat(filePath)
+	if err != nil || info.IsDir() || info.Size() > maxLazyLexFileBytes {
+		return nil
+	}
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		return nil
+	}
+	lexRes := lexer.Lex(string(data))
+	return &parser.Document{
+		Lines:  lexRes.Lines,
+		Tokens: lexRes.Tokens,
+	}
 }
 
 func resolveOutputPath(scriptPath, primaryPath, tempPath string, canonicalToKey map[string]string) string {
@@ -665,7 +780,7 @@ func (t *OwnerTracker) Update(
 	ownerKey string,
 	currentFiles map[string][]protocol.Diagnostic,
 ) map[string][]protocol.Diagnostic {
-	ownerCanon := canonicalKey(ownerKey)
+	ownerCanon := strings.Clone(canonicalKey(ownerKey))
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -693,18 +808,19 @@ func (t *OwnerTracker) Update(
 	// Insert ownerKey's new non-empty diagnostic entries.
 	newOwned := make(map[string][]protocol.Diagnostic)
 	for filePath, diags := range currentFiles {
-		fileCanon := canonicalKey(filePath)
+		fileCanon := strings.Clone(canonicalKey(filePath))
 		if fileCanon == "" {
 			continue
 		}
+		filePathCopy := strings.Clone(filePath)
 		affected[fileCanon] = struct{}{}
-		oldDisplay[fileCanon] = filePath
+		oldDisplay[fileCanon] = filePathCopy
 		if len(diags) == 0 {
 			continue
 		}
 		cloned := cloneDiagnostics(diags)
 		newOwned[fileCanon] = cloned
-		t.displayPath[fileCanon] = filePath
+		t.displayPath[fileCanon] = filePathCopy
 		if t.byFile[fileCanon] == nil {
 			t.byFile[fileCanon] = make(map[string][]protocol.Diagnostic)
 		}
@@ -864,7 +980,13 @@ func cloneDiagnostics(in []protocol.Diagnostic) []protocol.Diagnostic {
 	if len(in) == 0 {
 		return []protocol.Diagnostic{}
 	}
-	return slices.Clone(in)
+	out := make([]protocol.Diagnostic, len(in))
+	for i, d := range in {
+		d.Source = strings.Clone(d.Source)
+		d.Message = strings.Clone(d.Message)
+		out[i] = d
+	}
+	return out
 }
 
 // ParseAU3CheckFlags sanitizes and validates AU3Check command-line parameters using a

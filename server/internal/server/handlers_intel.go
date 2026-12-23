@@ -42,7 +42,11 @@ func (s *Server) handleCompletion(ctx context.Context, params protocol.Completio
 
 	// Inside a string literal: only offer Send() key commands when typing `{...`.
 	if isInsideAutoItString(linePrefix) {
-		if items := s.completeSendKeys(linePrefix); len(items) > 0 {
+		items, err := s.completeSendKeys(ctx, linePrefix)
+		if err != nil {
+			return nil, err
+		}
+		if len(items) > 0 {
 			return &protocol.CompletionList{
 				IsIncomplete: false,
 				Items:        items,
@@ -59,7 +63,10 @@ func (s *Server) handleCompletion(ctx context.Context, params protocol.Completio
 		}
 		keys := s.ws.MapKeysFor(uri, strings.ToLower(mapName), funcName)
 		items := make([]protocol.CompletionItem, 0, len(keys))
-		for _, key := range keys {
+		for i, key := range keys {
+			if i&255 == 0 && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			items = append(items, protocol.CompletionItem{
 				Label:    key,
 				Kind:     protocol.CompletionKindProperty,
@@ -93,78 +100,149 @@ func (s *Server) handleCompletion(ctx context.Context, params protocol.Completio
 
 	autoInclude := s.getSettings().Completion.AutoInsertInclude
 
+	var (
+		items []protocol.CompletionItem
+		err   error
+	)
 	switch sigil {
 	case '#':
-		return &protocol.CompletionList{
-			IsIncomplete: false,
-			Items:        s.completeDirectives(),
-		}, nil
-
+		items, err = s.completeDirectives(ctx)
 	case '@':
-		return &protocol.CompletionList{
-			IsIncomplete: false,
-			Items:        s.completeMacros(),
-		}, nil
-
+		items, err = s.completeMacros(ctx)
 	case '$':
-		return &protocol.CompletionList{
-			IsIncomplete: false,
-			Items:        s.completeVariables(doc, uri, pos.Line, autoInclude),
-		}, nil
-
+		items, err = s.completeVariables(ctx, doc, uri, pos.Line, autoInclude)
 	default:
-		return &protocol.CompletionList{
-			IsIncomplete: false,
-			Items:        s.completeGeneral(doc, uri, autoInclude),
-		}, nil
+		items, err = s.completeGeneral(ctx, doc, uri, autoInclude)
 	}
+	if err != nil {
+		return nil, err
+	}
+	return &protocol.CompletionList{
+		IsIncomplete: false,
+		Items:        items,
+	}, nil
 }
 
-func (s *Server) completeSendKeys(linePrefix string) []protocol.CompletionItem {
+// handleCompletionResolve implements `completionItem/resolve`, lazily populating
+// rich Markdown documentation for stdlib and built-in items so `textDocument/completion`
+// responses avoid materializing megabytes of unused docs on every keystroke.
+func (s *Server) handleCompletionResolve(ctx context.Context, item protocol.CompletionItem) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if item.Documentation != nil || item.Label == "" {
+		return item, nil
+	}
+
+	// Only attach stdlib/builtin docs when the item is not a user-scoped symbol
+	// (user locals/doc/downward/sibling items carry sort prefixes "0_".."3_").
+	isBuiltinOrStdlib := item.SortText == "" ||
+		strings.HasPrefix(item.SortText, "4_") ||
+		strings.HasPrefix(item.Label, "#") ||
+		strings.HasPrefix(item.Label, "@") ||
+		strings.HasPrefix(item.Label, "{")
+	if !isBuiltinOrStdlib {
+		return item, nil
+	}
+
+	lower := strings.ToLower(item.Label)
+	if strings.HasPrefix(item.Label, "$") {
+		if sym, ok := s.ws.StdlibConstant(lower); ok {
+			docText := formatStdlibConstantMarkdown(sym)
+			if sym.DocComment == "" {
+				if be, found := s.builtins.LookupCompletion(sym.Name); found && be.Documentation != "" {
+					docText = be.Documentation
+				}
+			}
+			if docText != "" {
+				item.Documentation = protocol.MarkupContent{
+					Kind:  protocol.MarkupKindMarkdown,
+					Value: docText,
+				}
+				return item, nil
+			}
+		}
+	} else if item.Kind == protocol.CompletionKindFunction {
+		if sym, ok := s.ws.StdlibFunction(lower); ok {
+			docText := formatStdlibFuncMarkdown(sym)
+			if sym.DocComment == "" {
+				if be, found := s.builtins.LookupCompletion(sym.Name); found && be.Documentation != "" {
+					docText = be.Documentation
+				}
+			}
+			if docText != "" {
+				item.Documentation = protocol.MarkupContent{
+					Kind:  protocol.MarkupKindMarkdown,
+					Value: docText,
+				}
+				return item, nil
+			}
+		}
+	}
+
+	if entry, ok := s.builtins.LookupCompletion(item.Label); ok && entry.Documentation != "" {
+		item.Documentation = protocol.MarkupContent{
+			Kind:  protocol.MarkupKindMarkdown,
+			Value: entry.Documentation,
+		}
+	}
+	return item, nil
+}
+
+func (s *Server) completeSendKeys(ctx context.Context, linePrefix string) ([]protocol.CompletionItem, error) {
 	// Check if the current token inside the string starts with `{`.
 	i := len(linePrefix) - 1
 	for i >= 0 && (isIdentChar(linePrefix[i]) || linePrefix[i] == ' ') {
 		i--
 	}
 	if i < 0 || linePrefix[i] != '{' {
-		return nil
+		return nil, nil
 	}
 
 	var items []protocol.CompletionItem
-	for _, entry := range s.builtins.Completions() {
+	for idx, entry := range s.builtins.Completions() {
+		if idx&255 == 0 && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if !strings.HasPrefix(entry.Label, "{") {
 			continue
 		}
 		items = append(items, builtinToCompletionItem(entry, "0_", nil))
 	}
-	return items
+	return items, nil
 }
 
-func (s *Server) completeDirectives() []protocol.CompletionItem {
+func (s *Server) completeDirectives(ctx context.Context) ([]protocol.CompletionItem, error) {
 	all := s.builtins.Completions()
 	items := make([]protocol.CompletionItem, 0, 64)
-	for _, entry := range all {
+	for i, entry := range all {
+		if i&255 == 0 && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if !strings.HasPrefix(entry.Label, "#") {
 			continue
 		}
 		items = append(items, builtinToCompletionItem(entry, "0_", nil))
 	}
-	return items
+	return items, nil
 }
 
-func (s *Server) completeMacros() []protocol.CompletionItem {
+func (s *Server) completeMacros(ctx context.Context) ([]protocol.CompletionItem, error) {
 	all := s.builtins.Completions()
 	items := make([]protocol.CompletionItem, 0, 128)
-	for _, entry := range all {
+	for i, entry := range all {
+		if i&255 == 0 && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if !strings.HasPrefix(entry.Label, "@") {
 			continue
 		}
 		items = append(items, builtinToCompletionItem(entry, "0_", nil))
 	}
-	return items
+	return items, nil
 }
 
-func (s *Server) completeVariables(doc *parser.Document, uri protocol.DocumentURI, line int, autoInclude bool) []protocol.CompletionItem {
+func (s *Server) completeVariables(ctx context.Context, doc *parser.Document, uri protocol.DocumentURI, line int, autoInclude bool) ([]protocol.CompletionItem, error) {
 	seen := make(map[string]struct{})
 	items := make([]protocol.CompletionItem, 0, 256)
 
@@ -207,11 +285,18 @@ func (s *Server) completeVariables(doc *parser.Document, uri protocol.DocumentUR
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	// 3. Downward `#include` documents and sibling modules.
 	selfKey := workspace.CanonicalURI(doc.URI)
 	downward, siblings := s.ws.ScopedDocuments(uri)
 
 	for _, d := range downward {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if d == nil || workspace.CanonicalURI(d.URI) == selfKey {
 			continue
 		}
@@ -228,6 +313,9 @@ func (s *Server) completeVariables(doc *parser.Document, uri protocol.DocumentUR
 	}
 
 	for _, d := range siblings {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if d == nil {
 			continue
 		}
@@ -243,9 +331,15 @@ func (s *Server) completeVariables(doc *parser.Document, uri protocol.DocumentUR
 		}
 	}
 
-	// 4. Local AutoIt3 stdlib constants (`Include\*.au3`), merged with rich builtin docs.
-	editCache := make(map[string][]protocol.TextEdit)
-	for _, sym := range s.ws.AllStdlibConstants() {
+	// 4. Local AutoIt3 stdlib constants (`Include\*.au3`); rich docs are resolved lazily.
+	var incEdits *includeEditBuilder
+	if autoInclude {
+		incEdits = newIncludeEditBuilder(doc, downward)
+	}
+	for i, sym := range s.ws.AllStdlibConstants() {
+		if i&255 == 0 && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if sym.LowerName == "" || len(sym.Name) <= 1 {
 			continue
 		}
@@ -255,44 +349,35 @@ func (s *Server) completeVariables(doc *parser.Document, uri protocol.DocumentUR
 		seen[sym.LowerName] = struct{}{}
 
 		header := sym.Header
-		detail := formatStdlibConstantDetail(sym)
-		docText := formatStdlibConstantMarkdown(sym)
-		if be, ok := s.builtins.LookupCompletion(sym.Name); ok {
-			if header == "" {
+		if autoInclude && header == "" {
+			if be, ok := s.builtins.LookupCompletion(sym.Name); ok {
 				header = be.RequiredInclude
-			}
-			if sym.DocComment == "" && be.Documentation != "" {
-				docText = be.Documentation
 			}
 		}
 
 		var addEdits []protocol.TextEdit
-		if autoInclude && header != "" && !docOrDownwardHasInclude(doc, downward, header) {
-			addEdits = cachedIncludeEdit(doc, header, editCache)
+		if incEdits != nil && header != "" {
+			addEdits = incEdits.editsFor(header)
 		}
 
 		kind := protocol.CompletionKindConstant
 		if sym.IsEnum {
 			kind = protocol.CompletionKindEnumMember
 		}
-		item := protocol.CompletionItem{
+		items = append(items, protocol.CompletionItem{
 			Label:               sym.Name,
 			Kind:                kind,
-			Detail:              detail,
+			Detail:              formatStdlibConstantDetail(sym),
 			SortText:            "4_" + sym.LowerName,
 			AdditionalTextEdits: addEdits,
-		}
-		if docText != "" {
-			item.Documentation = protocol.MarkupContent{
-				Kind:  protocol.MarkupKindMarkdown,
-				Value: docText,
-			}
-		}
-		items = append(items, item)
+		})
 	}
 
 	// 5. Built-in / curated offline official constants (`$...`), with optional auto-include edit.
-	for _, entry := range s.builtins.Completions() {
+	for i, entry := range s.builtins.Completions() {
+		if i&255 == 0 && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if !strings.HasPrefix(entry.Label, "$") {
 			continue
 		}
@@ -303,16 +388,16 @@ func (s *Server) completeVariables(doc *parser.Document, uri protocol.DocumentUR
 		seen[lower] = struct{}{}
 
 		var addEdits []protocol.TextEdit
-		if autoInclude && entry.RequiredInclude != "" && !docOrDownwardHasInclude(doc, downward, entry.RequiredInclude) {
-			addEdits = cachedIncludeEdit(doc, entry.RequiredInclude, editCache)
+		if incEdits != nil && entry.RequiredInclude != "" {
+			addEdits = incEdits.editsFor(entry.RequiredInclude)
 		}
 		items = append(items, builtinToCompletionItem(entry, "4_", addEdits))
 	}
 
-	return items
+	return items, nil
 }
 
-func (s *Server) completeGeneral(doc *parser.Document, uri protocol.DocumentURI, autoInclude bool) []protocol.CompletionItem {
+func (s *Server) completeGeneral(ctx context.Context, doc *parser.Document, uri protocol.DocumentURI, autoInclude bool) ([]protocol.CompletionItem, error) {
 	seen := make(map[string]struct{})
 	items := make([]protocol.CompletionItem, 0, 512)
 
@@ -352,11 +437,18 @@ func (s *Server) completeGeneral(doc *parser.Document, uri protocol.DocumentURI,
 		addFunc(fn, doc.URI, "0_")
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	// 2. Downward `#include` functions.
 	selfKey := workspace.CanonicalURI(doc.URI)
 	downward, siblings := s.ws.ScopedDocuments(uri)
 
 	for _, d := range downward {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if d == nil || workspace.CanonicalURI(d.URI) == selfKey {
 			continue
 		}
@@ -367,6 +459,9 @@ func (s *Server) completeGeneral(doc *parser.Document, uri protocol.DocumentURI,
 
 	// 3. Sibling module functions.
 	for _, d := range siblings {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if d == nil {
 			continue
 		}
@@ -375,17 +470,26 @@ func (s *Server) completeGeneral(doc *parser.Document, uri protocol.DocumentURI,
 		}
 	}
 
-	// 4. Other workspace-indexed functions.
-	for _, sym := range s.ws.SearchWorkspaceSymbols("", 0) {
-		if sym.Kind != protocol.SymbolKindFunction || sym.Func == nil {
+	// 4. Other workspace-indexed functions (direct funcIndex snapshot; avoids SearchWorkspaceSymbols).
+	for i, sym := range s.ws.AllFunctions() {
+		if i&255 == 0 && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if sym.Func == nil {
 			continue
 		}
 		addFunc(*sym.Func, sym.URI, "3_")
 	}
 
-	// 5. Local AutoIt3 stdlib UDF / WinAPIEx functions (`Include\*.au3`).
-	editCache := make(map[string][]protocol.TextEdit)
-	for _, sym := range s.ws.AllStdlibFunctions() {
+	// 5. Local AutoIt3 stdlib UDF / WinAPIEx functions (`Include\*.au3`); docs resolved lazily.
+	var incEdits *includeEditBuilder
+	if autoInclude {
+		incEdits = newIncludeEditBuilder(doc, downward)
+	}
+	for i, sym := range s.ws.AllStdlibFunctions() {
+		if i&255 == 0 && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if sym.LowerName == "" {
 			continue
 		}
@@ -395,6 +499,11 @@ func (s *Server) completeGeneral(doc *parser.Document, uri protocol.DocumentURI,
 		seen[sym.LowerName] = struct{}{}
 
 		header := sym.Header
+		if autoInclude && header == "" {
+			if be, ok := s.builtins.LookupCompletion(sym.Name); ok {
+				header = be.RequiredInclude
+			}
+		}
 		detail := sym.Signature
 		if header != "" {
 			if detail != "" {
@@ -403,39 +512,26 @@ func (s *Server) completeGeneral(doc *parser.Document, uri protocol.DocumentURI,
 				detail = "(Requires: #include <" + header + ">)"
 			}
 		}
-		docText := formatStdlibFuncMarkdown(sym)
-		if be, ok := s.builtins.LookupCompletion(sym.Name); ok {
-			if header == "" {
-				header = be.RequiredInclude
-			}
-			if sym.DocComment == "" && be.Documentation != "" {
-				docText = be.Documentation
-			}
-		}
 
 		var addEdits []protocol.TextEdit
-		if autoInclude && header != "" && !docOrDownwardHasInclude(doc, downward, header) {
-			addEdits = cachedIncludeEdit(doc, header, editCache)
+		if incEdits != nil && header != "" {
+			addEdits = incEdits.editsFor(header)
 		}
 
-		item := protocol.CompletionItem{
+		items = append(items, protocol.CompletionItem{
 			Label:               sym.Name,
 			Kind:                protocol.CompletionKindFunction,
 			Detail:              detail,
 			SortText:            "4_" + sym.LowerName,
 			AdditionalTextEdits: addEdits,
-		}
-		if docText != "" {
-			item.Documentation = protocol.MarkupContent{
-				Kind:  protocol.MarkupKindMarkdown,
-				Value: docText,
-			}
-		}
-		items = append(items, item)
+		})
 	}
 
 	// 6. Built-in functions, UDFs, WinAPIEx functions, and AutoIt3 keywords.
-	for _, entry := range s.builtins.Completions() {
+	for i, entry := range s.builtins.Completions() {
+		if i&255 == 0 && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if entry.Label == "" {
 			continue
 		}
@@ -450,13 +546,13 @@ func (s *Server) completeGeneral(doc *parser.Document, uri protocol.DocumentURI,
 		seen[lower] = struct{}{}
 
 		var addEdits []protocol.TextEdit
-		if autoInclude && entry.RequiredInclude != "" && !docOrDownwardHasInclude(doc, downward, entry.RequiredInclude) {
-			addEdits = cachedIncludeEdit(doc, entry.RequiredInclude, editCache)
+		if incEdits != nil && entry.RequiredInclude != "" {
+			addEdits = incEdits.editsFor(entry.RequiredInclude)
 		}
 		items = append(items, builtinToCompletionItem(entry, "4_", addEdits))
 	}
 
-	return items
+	return items, nil
 }
 
 func varCompletionKind(v parser.VarDecl) protocol.CompletionItemKind {
@@ -477,12 +573,6 @@ func builtinToCompletionItem(entry builtins.CompletionEntry, sortPrefix string, 
 		SortText:            sortPrefix + strings.ToLower(entry.Label),
 		AdditionalTextEdits: addEdits,
 	}
-	if entry.Documentation != "" {
-		item.Documentation = protocol.MarkupContent{
-			Kind:  protocol.MarkupKindMarkdown,
-			Value: entry.Documentation,
-		}
-	}
 	if entry.InsertText != "" {
 		item.InsertText = entry.InsertText
 		if entry.IsSnippet {
@@ -494,13 +584,109 @@ func builtinToCompletionItem(entry builtins.CompletionEntry, sortPrefix string, 
 	return item
 }
 
-func cachedIncludeEdit(doc *parser.Document, header string, cache map[string][]protocol.TextEdit) []protocol.TextEdit {
-	key := strings.ToLower(header)
-	if cached, ok := cache[key]; ok {
-		return cached
+type includeInsertAnchor struct {
+	pos       protocol.Position
+	prefixNew bool
+}
+
+// computeIncludeInsertAnchor locates the insertion point right after the last
+// existing `#include` / `#include-once` line when present; otherwise after any
+// leading file-header comments (`;` / `#cs..#ce`), `#AutoIt3Wrapper_*` / `#Region`
+// wrapper blocks, `#RequireAdmin`, `#NoTrayIcon`, and `#pragma` directives at the
+// top of the file.
+func computeIncludeInsertAnchor(doc *parser.Document) includeInsertAnchor {
+	insertLine := 0
+	hasExistingInclude := false
+
+	if doc != nil {
+		for _, inc := range doc.Includes {
+			hasExistingInclude = true
+			if next := inc.Range.End.Line + 1; next > insertLine {
+				insertLine = next
+			}
+		}
+		if doc.HasIncludeOnce {
+			for _, tok := range doc.Tokens {
+				if tok.Kind == lexer.TokenDirective && tok.Lower == "#include-once" {
+					hasExistingInclude = true
+					if next := tok.Range.End.Line + 1; next > insertLine {
+						insertLine = next
+					}
+				}
+			}
+		}
+		if !hasExistingInclude {
+			insertLine = findPreambleEndLine(doc)
+		}
 	}
-	edits := []protocol.TextEdit{buildIncludeInsertEdit(doc, header)}
-	cache[key] = edits
+
+	if doc != nil && doc.Lines != nil && doc.Lines.LineCount() > 0 && insertLine >= doc.Lines.LineCount() {
+		lastLine := doc.Lines.LineCount() - 1
+		endChar := doc.Lines.LineUTF16Len(lastLine)
+		return includeInsertAnchor{
+			pos:       protocol.Position{Line: lastLine, Character: endChar},
+			prefixNew: true,
+		}
+	}
+
+	return includeInsertAnchor{
+		pos: protocol.Position{Line: insertLine, Character: 0},
+	}
+}
+
+func (a includeInsertAnchor) editFor(header string) protocol.TextEdit {
+	newText := "#include <" + header + ">\n"
+	if a.prefixNew {
+		newText = "\n#include <" + header + ">"
+	}
+	return protocol.TextEdit{
+		Range:   protocol.Range{Start: a.pos, End: a.pos},
+		NewText: newText,
+	}
+}
+
+// includeEditBuilder computes the document's include insertion anchor at most once
+// per completion request and memoizes header presence and TextEdit slices by header name.
+type includeEditBuilder struct {
+	doc            *parser.Document
+	downward       []*parser.Document
+	anchorComputed bool
+	anchor         includeInsertAnchor
+	hasHeader      map[string]bool
+	editCache      map[string][]protocol.TextEdit
+}
+
+func newIncludeEditBuilder(doc *parser.Document, downward []*parser.Document) *includeEditBuilder {
+	return &includeEditBuilder{
+		doc:       doc,
+		downward:  downward,
+		hasHeader: make(map[string]bool),
+		editCache: make(map[string][]protocol.TextEdit),
+	}
+}
+
+func (b *includeEditBuilder) editsFor(header string) []protocol.TextEdit {
+	if strings.TrimSpace(header) == "" {
+		return nil
+	}
+	key := strings.ToLower(header)
+	if has, cached := b.hasHeader[key]; cached {
+		if has {
+			return nil
+		}
+		return b.editCache[key]
+	}
+	has := docOrDownwardHasInclude(b.doc, b.downward, header)
+	b.hasHeader[key] = has
+	if has {
+		return nil
+	}
+	if !b.anchorComputed {
+		b.anchor = computeIncludeInsertAnchor(b.doc)
+		b.anchorComputed = true
+	}
+	edits := []protocol.TextEdit{b.anchor.editFor(header)}
+	b.editCache[key] = edits
 	return edits
 }
 
@@ -565,53 +751,6 @@ func uriMatchesHeader(uri protocol.DocumentURI, header string) bool {
 		return norm == target || strings.HasSuffix(norm, "/"+target)
 	}
 	return path.Base(norm) == target
-}
-
-// buildIncludeInsertEdit creates a TextEdit inserting `#include <header>\n` right after
-// the last existing `#include` / `#include-once` line when present; otherwise after any
-// leading file-header comments (`;` / `#cs..#ce`), `#AutoIt3Wrapper_*` / `#Region` wrapper
-// blocks, `#RequireAdmin`, `#NoTrayIcon`, and `#pragma` directives at the top of the file.
-func buildIncludeInsertEdit(doc *parser.Document, header string) protocol.TextEdit {
-	insertLine := 0
-	hasExistingInclude := false
-
-	if doc != nil {
-		for _, inc := range doc.Includes {
-			hasExistingInclude = true
-			if next := inc.Range.End.Line + 1; next > insertLine {
-				insertLine = next
-			}
-		}
-		if doc.HasIncludeOnce {
-			for _, tok := range doc.Tokens {
-				if tok.Kind == lexer.TokenDirective && tok.Lower == "#include-once" {
-					hasExistingInclude = true
-					if next := tok.Range.End.Line + 1; next > insertLine {
-						insertLine = next
-					}
-				}
-			}
-		}
-		if !hasExistingInclude {
-			insertLine = findPreambleEndLine(doc)
-		}
-	}
-
-	if doc != nil && doc.Lines != nil && doc.Lines.LineCount() > 0 && insertLine >= doc.Lines.LineCount() {
-		lastLine := doc.Lines.LineCount() - 1
-		endChar := doc.Lines.LineUTF16Len(lastLine)
-		pos := protocol.Position{Line: lastLine, Character: endChar}
-		return protocol.TextEdit{
-			Range:   protocol.Range{Start: pos, End: pos},
-			NewText: "\n#include <" + header + ">",
-		}
-	}
-
-	pos := protocol.Position{Line: insertLine, Character: 0}
-	return protocol.TextEdit{
-		Range:   protocol.Range{Start: pos, End: pos},
-		NewText: "#include <" + header + ">\n",
-	}
 }
 
 func findPreambleEndLine(doc *parser.Document) int {

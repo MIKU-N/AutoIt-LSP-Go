@@ -92,6 +92,53 @@ func (g *IncludeGraph) Remove(uri string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
+	g.removeLocked(key)
+}
+
+// RemoveByPrefix deletes uri and any graph node whose canonical URI lies under
+// uri + "/" (directory deletion/rename), skipping any key for which isProtected
+// returns true (e.g., documents still open in editor overlays).
+func (g *IncludeGraph) RemoveByPrefix(uri string, isProtected func(string) bool) {
+	key := CanonicalURI(uri)
+	if key == "" {
+		return
+	}
+	prefix := key
+	if !strings.HasSuffix(prefix, "/") {
+		prefix += "/"
+	}
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	seen := make(map[string]struct{})
+	var toRemove []string
+	consider := func(k string) {
+		if k != key && !strings.HasPrefix(k, prefix) {
+			return
+		}
+		if isProtected != nil && isProtected(k) {
+			return
+		}
+		if _, dup := seen[k]; dup {
+			return
+		}
+		seen[k] = struct{}{}
+		toRemove = append(toRemove, k)
+	}
+
+	for k := range g.imports {
+		consider(k)
+	}
+	for k := range g.importedBy {
+		consider(k)
+	}
+	for _, k := range toRemove {
+		g.removeLocked(k)
+	}
+}
+
+func (g *IncludeGraph) removeLocked(key string) {
 	// Remove outgoing edges: key -> target.
 	for _, target := range g.imports[key] {
 		if rev := g.importedBy[target]; rev != nil {

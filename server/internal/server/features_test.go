@@ -574,3 +574,174 @@ func mustJSON(t *testing.T, v any) string {
 	}
 	return string(b)
 }
+
+func TestCompletionLazyResolveCancelledAndCompactedDocSafety(t *testing.T) {
+	dir := t.TempDir()
+	modSrc := strings.Join([]string{
+		`#include "helper.au3"`,
+		`Func ExtraWorkspaceFn($x)`,
+		`    Return $x`,
+		`EndFunc`,
+	}, "\n") + "\n"
+	helperSrc := "Global Const $gHelperConst = 9\nFunc HelperFn()\n    Return $gHelperConst\nEndFunc\n"
+	mainSrc := strings.Join([]string{
+		`Local $MB_OK = 1`,
+		`_ArrayDis`,
+		`$GUI_EVENT_`,
+	}, "\n") + "\n"
+
+	writeTestFile(t, filepath.Join(dir, "helper.au3"), helperSrc)
+	modURI := writeTestFile(t, filepath.Join(dir, "mod.au3"), modSrc)
+	mainURI := writeTestFile(t, filepath.Join(dir, "main.au3"), mainSrc)
+
+	fakeInstall := t.TempDir()
+	fakeExe := filepath.Join(fakeInstall, "AutoIt3.exe")
+	writeTestFile(t, fakeExe, "")
+	writeTestFile(t, filepath.Join(fakeInstall, "Include", "MyResolve.au3"),
+		"; Custom stdlib function docs.\nFunc _ResolveStdFn($a)\n    Return $a\nEndFunc\n")
+
+	h := newTestHarness(t, Options{})
+	initRes := h.initialize(dir, map[string]any{
+		"aiPath":            fakeExe,
+		"enableDiagnostics": false,
+		"workspace":         map[string]any{"enableBackgroundIndex": false},
+		"completion":        map[string]any{"autoInsertInclude": true},
+	})
+	if initRes.Capabilities.CompletionProvider == nil || !initRes.Capabilities.CompletionProvider.ResolveProvider {
+		t.Fatalf("expected CompletionProvider.ResolveProvider=true, got %+v", initRes.Capabilities.CompletionProvider)
+	}
+
+	h.srv.ws.EnsureStdlibIndexed()
+	if _, err := h.srv.ws.IndexFile(filepath.Join(dir, "mod.au3")); err != nil {
+		t.Fatalf("IndexFile(mod.au3): %v", err)
+	}
+	h.didOpen(mainURI, 1, mainSrc)
+
+	// 1. General completion includes workspace functions via AllFunctions(), omits heavy
+	// builtin/stdlib Documentation up front, and preserves AdditionalTextEdits.
+	var list protocol.CompletionList
+	h.callOK("textDocument/completion", protocol.CompletionParams{
+		TextDocument: protocol.TextDocumentIdentifier{URI: mainURI},
+		Position:     posAfter(t, mainSrc, "_ArrayDis"),
+	}, &list)
+
+	if findCompletionItem(list.Items, "ExtraWorkspaceFn") == nil {
+		t.Fatalf("expected ExtraWorkspaceFn from workspace AllFunctions() in general completion")
+	}
+
+	msgBox := findCompletionItem(list.Items, "MsgBox")
+	if msgBox == nil {
+		t.Fatal("expected MsgBox in general completion")
+	}
+	if msgBox.Documentation != nil {
+		t.Fatalf("expected MsgBox Documentation to be deferred to completionItem/resolve, got %#v", msgBox.Documentation)
+	}
+
+	stdFn := findCompletionItem(list.Items, "_ResolveStdFn")
+	if stdFn == nil {
+		t.Fatal("expected _ResolveStdFn in general completion")
+	}
+	if stdFn.Documentation != nil {
+		t.Fatalf("expected _ResolveStdFn Documentation to be deferred, got %#v", stdFn.Documentation)
+	}
+	if len(stdFn.AdditionalTextEdits) != 1 || stdFn.AdditionalTextEdits[0].NewText != "#include <MyResolve.au3>\n" {
+		t.Fatalf("expected auto-include edit on _ResolveStdFn, got %+v", stdFn.AdditionalTextEdits)
+	}
+
+	// 2. completionItem/resolve lazily populates Markdown documentation for builtins & stdlib.
+	var resolvedMsgBox protocol.CompletionItem
+	h.callOK("completionItem/resolve", *msgBox, &resolvedMsgBox)
+	if resolvedMsgBox.Documentation == nil {
+		t.Fatalf("expected completionItem/resolve to populate MsgBox Documentation")
+	}
+
+	var resolvedStdFn protocol.CompletionItem
+	h.callOK("completionItem/resolve", *stdFn, &resolvedStdFn)
+	docJSON, _ := json.Marshal(resolvedStdFn.Documentation)
+	if !strings.Contains(string(docJSON), "Custom stdlib function docs.") {
+		t.Fatalf("expected completionItem/resolve to populate _ResolveStdFn docs, got %s", docJSON)
+	}
+
+	// 3. completionItem/resolve does NOT overwrite user-scoped symbols (sortText "0_".."3_") with builtin docs.
+	userShadow := protocol.CompletionItem{
+		Label:    "$MB_OK",
+		Kind:     protocol.CompletionKindVariable,
+		Detail:   "Local",
+		SortText: "0_$mb_ok",
+	}
+	var resolvedUser protocol.CompletionItem
+	h.callOK("completionItem/resolve", userShadow, &resolvedUser)
+	if resolvedUser.Documentation != nil {
+		t.Fatalf("expected user-scoped $MB_OK not to receive builtin docs on resolve, got %#v", resolvedUser.Documentation)
+	}
+
+	// 4. Cancelled contexts abort completion and references cleanly.
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := h.srv.handleCompletion(cancelledCtx, protocol.CompletionParams{
+		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+			TextDocument: protocol.TextDocumentIdentifier{URI: mainURI},
+			Position:     posAfter(t, mainSrc, "_ArrayDis"),
+		},
+	}); err == nil {
+		t.Fatal("expected error from handleCompletion with cancelled context")
+	}
+	if _, err := h.srv.handleReferences(cancelledCtx, protocol.ReferenceParams{
+		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+			TextDocument: protocol.TextDocumentIdentifier{URI: mainURI},
+			Position:     posOf(t, mainSrc, "$MB_OK"),
+		},
+	}); err == nil {
+		t.Fatal("expected error from handleReferences with cancelled context")
+	}
+
+	// 5. Compacted non-open documents (Lines == nil, Tokens == nil) never panic in handlers.
+	compactedDoc, ok := h.srv.ws.GetDocument(modURI)
+	if !ok || compactedDoc == nil {
+		t.Fatal("expected mod.au3 in workspace")
+	}
+	if compactedDoc.Lines != nil || len(compactedDoc.Tokens) != 0 {
+		t.Fatalf("expected non-open mod.au3 to be compacted, got Lines=%v Tokens=%d", compactedDoc.Lines != nil, len(compactedDoc.Tokens))
+	}
+
+	var docSyms []protocol.DocumentSymbol
+	h.callOK("textDocument/documentSymbol", protocol.DocumentSymbolParams{
+		TextDocument: protocol.TextDocumentIdentifier{URI: modURI},
+	}, &docSyms)
+	if len(docSyms) == 0 || docSyms[0].Name != "ExtraWorkspaceFn" {
+		t.Fatalf("expected documentSymbol on compacted doc to still list ExtraWorkspaceFn, got %+v", docSyms)
+	}
+
+	var links []protocol.DocumentLink
+	h.callOK("textDocument/documentLink", protocol.DocumentLinkParams{
+		TextDocument: protocol.TextDocumentIdentifier{URI: modURI},
+	}, &links)
+	if len(links) != 1 {
+		t.Fatalf("expected 1 documentLink on compacted doc, got %+v", links)
+	}
+
+	var folds []protocol.FoldingRange
+	h.callOK("textDocument/foldingRange", protocol.FoldingRangeParams{
+		TextDocument: protocol.TextDocumentIdentifier{URI: modURI},
+	}, &folds)
+
+	var actions []protocol.CodeAction
+	h.callOK("textDocument/codeAction", protocol.CodeActionParams{
+		TextDocument: protocol.TextDocumentIdentifier{URI: modURI},
+		Range:        protocol.Range{},
+		Context:      protocol.CodeActionContext{},
+	}, &actions)
+
+	_ = h.call("textDocument/hover", protocol.HoverParams{
+		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+			TextDocument: protocol.TextDocumentIdentifier{URI: modURI},
+			Position:     protocol.Position{Line: 1, Character: 6},
+		},
+	})
+	_ = h.call("textDocument/completion", protocol.CompletionParams{
+		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+			TextDocument: protocol.TextDocumentIdentifier{URI: modURI},
+			Position:     protocol.Position{Line: 1, Character: 6},
+		},
+	})
+}

@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/MIKU-N/AutoIt-LSP-Go/server/internal/lexer"
 	"github.com/MIKU-N/AutoIt-LSP-Go/server/internal/parser"
@@ -23,8 +25,10 @@ import (
 const DefaultMaxFiles = 2000
 
 const (
-	defaultIncludeDepth = 8
-	maxIncludeDepth     = 16
+	defaultIncludeDepth       = 8
+	maxIncludeDepth           = 16
+	defaultMaxExternalDocs    = 128
+	unresolvedIncludeCooldown = 5 * time.Second
 )
 
 var errMaxFilesReached = errors.New("workspace max files limit reached")
@@ -67,10 +71,11 @@ type RefEntry struct {
 }
 
 type openDocument struct {
-	uri     protocol.DocumentURI
-	version int
-	text    string
-	doc     *parser.Document
+	uri        protocol.DocumentURI
+	version    int
+	text       string
+	backingLen int
+	doc        *parser.Document
 }
 
 type resolvedTarget struct {
@@ -79,33 +84,50 @@ type resolvedTarget struct {
 }
 
 type indexedDoc struct {
-	key               string
-	doc               *parser.Document
-	funcKeys          []string
-	varKeys           []string
-	refKeys           []string
-	resolvedAtVersion uint64
-	resolvedTargets   []resolvedTarget
-	hasUnresolvedInc  bool
+	key                 string
+	doc                 *parser.Document
+	funcKeys            []string
+	varKeys             []string
+	refKeys             []string
+	resolvedAtVersion   uint64
+	resolvedTargets     []resolvedTarget
+	hasUnresolvedInc    bool
+	unresolvedCheckedAt time.Time
+	unresolvedCheckedFS uint64
+	isExternal          bool
+	skipLocalVars       bool
+	lastUsed            atomic.Uint64
+}
+
+type inFlightIndex struct {
+	done chan struct{}
 }
 
 // Workspace is the thread-safe central repository of parsed AutoIt3 documents,
 // open-document editor overlays, O(1) inverted symbol/reference indices,
 // and the bidirectional `#include` dependency graph.
 type Workspace struct {
-	// Lock hierarchy: docOpMu -> mu (never nested with graph.mu).
-	// Disk I/O, os.Stat, and parser.Parse are never executed while holding mu.
-	docOpMu sync.Mutex
-	mu      sync.RWMutex
+	// Lock hierarchy: docOpMu -> graphOpMu -> mu (never nested with graph.mu).
+	// inFlightMu is leaf-only (never nested with any other lock).
+	// Disk I/O, os.Stat, and parser.Parse are never executed while holding mu or graphOpMu.
+	docOpMu   sync.Mutex
+	graphOpMu sync.Mutex
+	mu        sync.RWMutex
 
 	cfg                Config
 	includeDirsVersion uint64
+	maxExternalDocs    int
+	accessSeq          atomic.Uint64
+	fsChangeVersion    atomic.Uint64
 
 	docs      map[string]*indexedDoc
 	openDocs  map[string]*openDocument
 	funcIndex map[string]map[string][]SymbolEntry
 	varIndex  map[string]map[string][]SymbolEntry
 	refIndex  map[string]map[string][]RefEntry
+
+	inFlightMu sync.Mutex
+	inFlight   map[string]*inFlightIndex
 
 	graph *IncludeGraph
 
@@ -121,11 +143,13 @@ func NewWorkspace(cfg Config) *Workspace {
 	return &Workspace{
 		cfg:                normCfg,
 		includeDirsVersion: 1,
+		maxExternalDocs:    defaultMaxExternalDocs,
 		docs:               make(map[string]*indexedDoc),
 		openDocs:           make(map[string]*openDocument),
 		funcIndex:          make(map[string]map[string][]SymbolEntry),
 		varIndex:           make(map[string]map[string][]SymbolEntry),
 		refIndex:           make(map[string]map[string][]RefEntry),
+		inFlight:           make(map[string]*inFlightIndex),
 		graph:              NewIncludeGraph(),
 	}
 }
@@ -133,17 +157,55 @@ func NewWorkspace(cfg Config) *Workspace {
 // UpdateConfig replaces the workspace configuration in a thread-safe manner.
 // If IncludePaths changed, cached include resolutions are invalidated so subsequent
 // EnsureIncludedIndexed and ScopedDocuments calls re-resolve against the new paths.
+// Non-open workspace documents that no longer belong to any configured root or now
+// match exclusion rules are pruned immediately from the index and include graph.
 func (w *Workspace) UpdateConfig(cfg Config) {
 	norm := normalizeConfig(cfg)
+	rootMatchers := loadRootMatchers(norm.Roots)
 
+	var pruned []string
+
+	w.graphOpMu.Lock()
 	w.mu.Lock()
-	defer w.mu.Unlock()
 
 	if !slices.Equal(w.cfg.IncludePaths, norm.IncludePaths) ||
 		CanonicalPath(w.cfg.StdIncludeDir) != CanonicalPath(norm.StdIncludeDir) {
 		w.includeDirsVersion++
 	}
 	w.cfg = norm
+
+	for k, rec := range w.docs {
+		if rec == nil || rec.doc == nil {
+			continue
+		}
+		fp := URIToPath(rec.doc.URI)
+		if _, open := w.openDocs[k]; open {
+			rec.isExternal = fp == "" || !isPathUnderAnyRoot(fp, norm.Roots)
+			continue
+		}
+		if !rec.isExternal {
+			if fp == "" || !isAllowedWorkspaceFileWithMatchers(fp, norm, rootMatchers) {
+				pruned = append(pruned, k)
+			}
+		} else if fp != "" && isAllowedWorkspaceFileWithMatchers(fp, norm, rootMatchers) {
+			rec.isExternal = false
+		}
+	}
+	for _, k := range pruned {
+		w.removeDocLocked(k)
+	}
+
+	w.mu.Unlock()
+
+	for _, k := range pruned {
+		w.graph.Remove(k)
+	}
+	w.graphOpMu.Unlock()
+
+	w.fsChangeVersion.Add(1)
+	if len(pruned) > 0 {
+		w.evictExternalDocsIfNeeded("")
+	}
 }
 
 // Config returns a defensive copy of the current workspace configuration.
@@ -191,11 +253,13 @@ func (w *Workspace) ApplyContentChanges(uri protocol.DocumentURI, version int, c
 	w.mu.RLock()
 	od, isOpen := w.openDocs[key]
 	var text string
+	var backingLen int
 	var displayURI protocol.DocumentURI
 	var lines *lexer.LineIndex
 	var existingDoc *parser.Document
 	if isOpen {
 		text = od.text
+		backingLen = max(od.backingLen, len(od.text))
 		displayURI = od.uri
 		existingDoc = od.doc
 		if od.doc != nil && od.doc.Lines != nil && od.doc.Lines.Source() == text {
@@ -210,6 +274,7 @@ func (w *Workspace) ApplyContentChanges(uri protocol.DocumentURI, version int, c
 		}
 		displayURI = uri
 		text = ""
+		backingLen = 0
 	}
 
 	if isOpen && len(changes) == 0 {
@@ -224,6 +289,7 @@ func (w *Workspace) ApplyContentChanges(uri protocol.DocumentURI, version int, c
 	for _, ch := range changes {
 		if ch.Range == nil {
 			text = ch.Text
+			backingLen = len(text)
 			lines = nil
 			continue
 		}
@@ -245,19 +311,29 @@ func (w *Workspace) ApplyContentChanges(uri protocol.DocumentURI, version int, c
 			return nil, fmt.Errorf("invalid change offsets: start %d > end %d", startOff, endOff)
 		}
 
+		// Go string concat with a single non-empty operand (pure prefix or suffix
+		// deletion) returns a sub-slice of the old backing array without copying.
+		isPureEdgeDelete := ch.Text == "" && (startOff == 0 || endOff == len(text))
 		text = text[:startOff] + ch.Text + text[endOff:]
+		if !isPureEdgeDelete {
+			backingLen = len(text)
+		} else if backingLen > 0 && (len(text) <= backingLen/2 || (backingLen >= 4096 && len(text) <= backingLen*3/4)) {
+			text = strings.Clone(text)
+			backingLen = len(text)
+		}
 		lines = nil
 	}
 
 	if displayURI == "" {
 		displayURI = uri
 	}
-	return w.commitOpenDocument(displayURI, version, text), nil
+	return w.commitOpenDocumentWithBacking(displayURI, version, text, backingLen), nil
 }
 
 // CloseDocument removes uri from the open-document overlay. If the underlying file still
-// lives inside the configured workspace roots and exists on disk, its on-disk version is
-// restored into the index; otherwise it is removed from the index and include graph.
+// lives inside the configured workspace roots, is not excluded, fits within MaxFiles,
+// and exists on disk, its compacted on-disk version is restored into the index;
+// otherwise it is removed from the index and include graph.
 func (w *Workspace) CloseDocument(uri protocol.DocumentURI) {
 	w.docOpMu.Lock()
 	defer w.docOpMu.Unlock()
@@ -269,20 +345,33 @@ func (w *Workspace) CloseDocument(uri protocol.DocumentURI) {
 
 	w.mu.Lock()
 	delete(w.openDocs, key)
-	roots := cloneStrings(w.cfg.Roots)
+	cfg := cloneConfig(w.cfg)
+	otherWorkspaceDocs := 0
+	for k, rec := range w.docs {
+		if k != key && rec != nil && !rec.isExternal {
+			otherWorkspaceDocs++
+		}
+	}
 	w.mu.Unlock()
 
 	filePath := URIToPath(uri)
-	if filePath != "" && isPathUnderAnyRoot(filePath, roots) {
+	withinCap := cfg.MaxFiles == 0 || otherWorkspaceDocs < cfg.MaxFiles
+	if filePath != "" && withinCap && isAllowedWorkspaceFile(filePath, cfg) {
 		if _, err := w.indexFileFromDisk(filePath, false); err == nil {
+			w.evictExternalDocsIfNeeded("")
 			return
 		}
 	}
 
+	w.graphOpMu.Lock()
 	w.mu.Lock()
 	w.removeDocLocked(key)
 	w.mu.Unlock()
 	w.graph.Remove(key)
+	w.graphOpMu.Unlock()
+
+	w.fsChangeVersion.Add(1)
+	w.evictExternalDocsIfNeeded("")
 }
 
 // IsOpen reports whether uri currently has an active open-document overlay.
@@ -329,6 +418,7 @@ func (w *Workspace) GetDocument(uri protocol.DocumentURI) (*parser.Document, boo
 		return od.doc, true
 	}
 	if rec, ok := w.docs[key]; ok && rec.doc != nil {
+		rec.lastUsed.Store(w.accessSeq.Add(1))
 		return rec.doc, true
 	}
 	return nil, false
@@ -368,15 +458,57 @@ func (w *Workspace) DocumentCount() int {
 }
 
 // IndexFile reads a file directly from disk via os.ReadFile, parses it with parser.Parse,
-// and updates the inverted symbol/reference indices and IncludeGraph.
-// If the file is currently open in the editor overlay, the open buffer is preserved
-// and returned without being overwritten.
+// compacts the AST for non-open storage, and updates the inverted symbol/reference indices
+// and IncludeGraph. If the file is currently open in the editor overlay, the open buffer
+// is preserved and returned without being overwritten.
 func (w *Workspace) IndexFile(path string) (*parser.Document, error) {
 	return w.indexFileFromDisk(path, true)
 }
 
-// RemoveFile removes a deleted disk file from the workspace index and include graph.
-// If the document is currently open in the editor overlay, the open buffer is preserved
+// IndexWatchedFile indexes a file reported by a workspace file watcher (`didChangeWatchedFiles`),
+// enforcing configured workspace root membership, `.au3` extension, default exclusions
+// (`BackUp`, `_old*.au3`, `dist`, `build`, `.git`, `node_modules`), `ExcludeGlobs`,
+// root `.gitignore` rules, and `MaxFiles` (for newly added files).
+// Files outside rules or exceeding `MaxFiles` are ignored and return (nil, nil).
+func (w *Workspace) IndexWatchedFile(path string) (*parser.Document, error) {
+	absPath := normalizeDiskPath(path)
+	if absPath == "" {
+		return nil, nil
+	}
+
+	uri := PathToURI(absPath)
+	key := CanonicalURI(uri)
+	if key == "" {
+		return nil, nil
+	}
+
+	w.mu.RLock()
+	if od, open := w.openDocs[key]; open && od.doc != nil {
+		doc := od.doc
+		w.mu.RUnlock()
+		return doc, nil
+	}
+	cfg := cloneConfig(w.cfg)
+	_, alreadyIndexed := w.docs[key]
+	wsCount := w.workspaceDocCountLocked()
+	w.mu.RUnlock()
+
+	if !isAllowedWorkspaceFile(absPath, cfg) {
+		return nil, nil
+	}
+	if cfg.MaxFiles > 0 && !alreadyIndexed && wsCount >= cfg.MaxFiles {
+		return nil, nil
+	}
+
+	doc, err := w.indexFileFromDisk(absPath, true)
+	if err == nil {
+		w.fsChangeVersion.Add(1)
+	}
+	return doc, err
+}
+
+// RemoveFile removes a deleted disk file or directory from the workspace index and include graph.
+// If a document is currently open in the editor overlay, its open buffer is preserved
 // until CloseDocument is called.
 func (w *Workspace) RemoveFile(path string) {
 	absPath := normalizeDiskPath(path)
@@ -386,25 +518,57 @@ func (w *Workspace) RemoveFile(path string) {
 	w.RemoveURI(PathToURI(absPath))
 }
 
-// RemoveURI removes a deleted resource URI from the workspace index and include graph
-// unless it is currently held open in the editor overlay.
+// RemoveURI removes a deleted resource URI — and any non-open child URIs under `key + "/"`
+// when a directory is deleted or renamed — from the workspace index and include graph,
+// preserving any documents currently held open in the editor overlay.
 func (w *Workspace) RemoveURI(uri protocol.DocumentURI) {
 	key := CanonicalURI(uri)
 	if key == "" {
 		return
 	}
+	prefix := key
+	if !strings.HasSuffix(prefix, "/") {
+		prefix += "/"
+	}
 
-	removed := false
+	w.graphOpMu.Lock()
+	var openProtected map[string]struct{}
+
 	w.mu.Lock()
-	if _, open := w.openDocs[key]; !open {
-		w.removeDocLocked(key)
-		removed = true
+	var toRemove []string
+	for k := range w.docs {
+		if k != key && !strings.HasPrefix(k, prefix) {
+			continue
+		}
+		if _, open := w.openDocs[k]; open {
+			if openProtected == nil {
+				openProtected = make(map[string]struct{})
+			}
+			openProtected[k] = struct{}{}
+			continue
+		}
+		toRemove = append(toRemove, k)
+	}
+	for k := range w.openDocs {
+		if k == key || strings.HasPrefix(k, prefix) {
+			if openProtected == nil {
+				openProtected = make(map[string]struct{})
+			}
+			openProtected[k] = struct{}{}
+		}
+	}
+	for _, k := range toRemove {
+		w.removeDocLocked(k)
 	}
 	w.mu.Unlock()
 
-	if removed {
-		w.graph.Remove(key)
-	}
+	w.graph.RemoveByPrefix(key, func(k string) bool {
+		_, open := openProtected[k]
+		return open
+	})
+	w.graphOpMu.Unlock()
+
+	w.fsChangeVersion.Add(1)
 }
 
 // EnsureIncludedIndexed lazily resolves and indexes external `#include` targets
@@ -423,6 +587,7 @@ func (w *Workspace) EnsureIncludedIndexed(uri protocol.DocumentURI, maxDepth int
 	}
 
 	includeDirs, incVer := w.effectiveIncludeDirsAndVersion()
+	curFSVer := w.fsChangeVersion.Load()
 
 	type queueItem struct {
 		key   string
@@ -446,24 +611,41 @@ func (w *Workspace) EnsureIncludedIndexed(uri protocol.DocumentURI, maxDepth int
 			w.mu.RUnlock()
 			continue
 		}
+		rec.lastUsed.Store(w.accessSeq.Add(1))
 		doc := rec.doc
 		resolvedVer := rec.resolvedAtVersion
 		hasUnresolved := rec.hasUnresolvedInc
+		checkedAt := rec.unresolvedCheckedAt
+		checkedFS := rec.unresolvedCheckedFS
 		targets := slices.Clone(rec.resolvedTargets)
 		w.mu.RUnlock()
 
-		// Re-resolve when IncludePaths changed or when a previously missing include may now exist.
-		if len(doc.Includes) > 0 && (resolvedVer != incVer || hasUnresolved) {
+		// Re-resolve when IncludePaths changed, or on a bounded cooldown / FS change
+		// when a previously missing include may now exist.
+		needResolve := false
+		if len(doc.Includes) > 0 {
+			if resolvedVer != incVer {
+				needResolve = true
+			} else if hasUnresolved && (checkedFS != curFSVer || time.Since(checkedAt) >= unresolvedIncludeCooldown) {
+				needResolve = true
+			}
+		}
+
+		if needResolve {
 			fromFile := URIToPath(doc.URI)
 			newTargets, stillUnresolved := resolveDocIncludes(fromFile, doc, includeDirs)
 			targetKeys := extractTargetKeys(newTargets)
+			now := time.Now()
 
+			w.graphOpMu.Lock()
 			updated := false
 			w.mu.Lock()
 			if w.docs[item.key] == rec {
 				rec.resolvedAtVersion = incVer
 				rec.resolvedTargets = newTargets
 				rec.hasUnresolvedInc = stillUnresolved
+				rec.unresolvedCheckedAt = now
+				rec.unresolvedCheckedFS = curFSVer
 				updated = true
 			}
 			w.mu.Unlock()
@@ -472,6 +654,7 @@ func (w *Workspace) EnsureIncludedIndexed(uri protocol.DocumentURI, maxDepth int
 				w.graph.Update(item.key, targetKeys)
 				targets = newTargets
 			}
+			w.graphOpMu.Unlock()
 		}
 
 		for _, t := range targets {
@@ -483,13 +666,13 @@ func (w *Workspace) EnsureIncludedIndexed(uri protocol.DocumentURI, maxDepth int
 			}
 			visited[t.key] = struct{}{}
 
-			if !w.hasDocument(t.key) {
+			if !w.touchDocument(t.key) {
 				targetPath := t.path
 				if targetPath == "" {
 					targetPath = URIToPath(t.key)
 				}
 				if targetPath != "" {
-					_, _ = w.IndexFile(targetPath)
+					w.ensureTargetIndexed(t.key, targetPath)
 				}
 			}
 
@@ -660,6 +843,39 @@ func (w *Workspace) FindFunctions(lowerName string) []SymbolEntry {
 	return collectSymbolEntries(w.funcIndex[key])
 }
 
+// AllFunctions returns all indexed function declarations from the workspace index in
+// deterministic order without scanning variables or computing fuzzy scores.
+func (w *Workspace) AllFunctions() []SymbolEntry {
+	w.mu.RLock()
+	total := 0
+	for _, byURI := range w.funcIndex {
+		for _, entries := range byURI {
+			total += len(entries)
+		}
+	}
+	if total == 0 {
+		w.mu.RUnlock()
+		return nil
+	}
+
+	out := make([]SymbolEntry, 0, total)
+	for _, byURI := range w.funcIndex {
+		for _, entries := range byURI {
+			out = append(out, entries...)
+		}
+	}
+	w.mu.RUnlock()
+
+	slices.SortFunc(out, func(a, b SymbolEntry) int {
+		return cmp.Or(
+			cmp.Compare(a.LowerName, b.LowerName),
+			cmp.Compare(a.URI, b.URI),
+			cmp.Compare(a.Range.Start.Line, b.Range.Start.Line),
+		)
+	})
+	return out
+}
+
 // FindVariables returns all indexed variable declarations matching lowerName (case-insensitive)
 // in O(1) index lookup time.
 func (w *Workspace) FindVariables(lowerName string) []SymbolEntry {
@@ -790,9 +1006,10 @@ func (w *Workspace) ScopedDocuments(uri protocol.DocumentURI) (downward []*parse
 	// by a sibling module) that are in the graph but not yet loaded into memory.
 	indexedSibling := false
 	for k := range sibSet {
-		if !w.hasDocument(k) {
+		if !w.touchDocument(k) {
 			if p := w.resolvePathForKey(k); p != "" {
-				if _, err := w.IndexFile(p); err == nil {
+				w.ensureTargetIndexed(k, p)
+				if w.hasDocument(k) {
 					w.EnsureIncludedIndexed(k, defaultIncludeDepth)
 					indexedSibling = true
 				}
@@ -961,6 +1178,10 @@ func (w *Workspace) effectiveIncludeDirsAndVersion() ([]string, uint64) {
 }
 
 func (w *Workspace) commitOpenDocument(uri protocol.DocumentURI, version int, text string) *parser.Document {
+	return w.commitOpenDocumentWithBacking(uri, version, text, len(text))
+}
+
+func (w *Workspace) commitOpenDocumentWithBacking(uri protocol.DocumentURI, version int, text string, backingLen int) *parser.Document {
 	key := CanonicalURI(uri)
 	doc := parser.Parse(uri, text)
 	if key == "" {
@@ -971,20 +1192,31 @@ func (w *Workspace) commitOpenDocument(uri protocol.DocumentURI, version int, te
 	fromFile := URIToPath(uri)
 	targets, hasUnresolved := resolveDocIncludes(fromFile, doc, includeDirs)
 	targetKeys := extractTargetKeys(targets)
+	now := time.Now()
+	curFSVer := w.fsChangeVersion.Load()
 
-	rec := buildIndexedDoc(key, doc, incVer, targets, hasUnresolved)
+	w.mu.RLock()
+	roots := cloneStrings(w.cfg.Roots)
+	w.mu.RUnlock()
+	isExternal := fromFile == "" || !isPathUnderAnyRoot(fromFile, roots)
 
+	rec := buildIndexedDoc(key, doc, incVer, targets, hasUnresolved, now, curFSVer, isExternal, false)
+	rec.lastUsed.Store(w.accessSeq.Add(1))
+
+	w.graphOpMu.Lock()
 	w.mu.Lock()
 	w.openDocs[key] = &openDocument{
-		uri:     uri,
-		version: version,
-		text:    text,
-		doc:     doc,
+		uri:        uri,
+		version:    version,
+		text:       text,
+		backingLen: max(backingLen, len(text)),
+		doc:        doc,
 	}
 	w.putDocLocked(rec)
 	w.mu.Unlock()
 
 	w.graph.Update(key, targetKeys)
+	w.graphOpMu.Unlock()
 	return doc
 }
 
@@ -1013,25 +1245,75 @@ func (w *Workspace) indexFileFromDisk(filePath string, preserveOpen bool) (*pars
 	}
 
 	doc := parser.Parse(uri, string(data))
+	// Compact non-open documents BEFORE indexing so heavy Lines/Tokens/Comments/Calls
+	// are dropped immediately, raw source buffers are unpinned, and SymbolEntry pointers
+	// point into the final shrunk Functions/Variables slices.
+	doc.Compact()
+
 	includeDirs, incVer := w.effectiveIncludeDirsAndVersion()
 	targets, hasUnresolved := resolveDocIncludes(absPath, doc, includeDirs)
 	targetKeys := extractTargetKeys(targets)
+	now := time.Now()
+	curFSVer := w.fsChangeVersion.Load()
 
-	rec := buildIndexedDoc(key, doc, incVer, targets, hasUnresolved)
+	w.mu.RLock()
+	roots := cloneStrings(w.cfg.Roots)
+	w.mu.RUnlock()
+	isExternal := !isPathUnderAnyRoot(absPath, roots)
 
+	rec := buildIndexedDoc(key, doc, incVer, targets, hasUnresolved, now, curFSVer, isExternal, isExternal)
+	rec.lastUsed.Store(w.accessSeq.Add(1))
+
+	w.graphOpMu.Lock()
 	w.mu.Lock()
 	if preserveOpen {
 		if od, open := w.openDocs[key]; open && od.doc != nil {
 			openDoc := od.doc
 			w.mu.Unlock()
+			w.graphOpMu.Unlock()
 			return openDoc, nil
 		}
 	}
 	w.putDocLocked(rec)
+	// References have been copied into w.refIndex; drop duplicate slice on non-open docs
+	// before releasing w.mu so no reader observes partial state.
+	rec.doc.References = nil
 	w.mu.Unlock()
 
 	w.graph.Update(key, targetKeys)
+	w.graphOpMu.Unlock()
+
+	if isExternal {
+		w.evictExternalDocsIfNeeded(key)
+	}
 	return doc, nil
+}
+
+func (w *Workspace) ensureTargetIndexed(key, targetPath string) {
+	if w.touchDocument(key) {
+		return
+	}
+
+	w.inFlightMu.Lock()
+	if call, ok := w.inFlight[key]; ok {
+		w.inFlightMu.Unlock()
+		<-call.done
+		return
+	}
+	call := &inFlightIndex{done: make(chan struct{})}
+	w.inFlight[key] = call
+	w.inFlightMu.Unlock()
+
+	defer func() {
+		w.inFlightMu.Lock()
+		delete(w.inFlight, key)
+		w.inFlightMu.Unlock()
+		close(call.done)
+	}()
+
+	if !w.touchDocument(key) {
+		_, _ = w.IndexFile(targetPath)
+	}
 }
 
 func (w *Workspace) hasDocument(key string) bool {
@@ -1039,6 +1321,118 @@ func (w *Workspace) hasDocument(key string) bool {
 	_, ok := w.docs[key]
 	w.mu.RUnlock()
 	return ok
+}
+
+func (w *Workspace) touchDocument(key string) bool {
+	w.mu.RLock()
+	rec, ok := w.docs[key]
+	if ok && rec != nil {
+		rec.lastUsed.Store(w.accessSeq.Add(1))
+	}
+	w.mu.RUnlock()
+	return ok
+}
+
+func (w *Workspace) workspaceDocCountLocked() int {
+	count := 0
+	for _, rec := range w.docs {
+		if rec != nil && !rec.isExternal {
+			count++
+		}
+	}
+	return count
+}
+
+func (w *Workspace) evictExternalDocsIfNeeded(keepKey string) {
+	w.mu.RLock()
+	limit := w.maxExternalDocs
+	if limit <= 0 {
+		w.mu.RUnlock()
+		return
+	}
+	extCount := 0
+	for k, rec := range w.docs {
+		if rec != nil && rec.isExternal {
+			if _, open := w.openDocs[k]; !open {
+				extCount++
+			}
+		}
+	}
+	if extCount <= limit {
+		w.mu.RUnlock()
+		return
+	}
+	openKeys := make([]string, 0, len(w.openDocs))
+	for k := range w.openDocs {
+		openKeys = append(openKeys, k)
+	}
+	w.mu.RUnlock()
+
+	// Protect all docs reachable from currently open editor documents (outside w.mu / graphOpMu).
+	protected := make(map[string]struct{}, len(openKeys)+1)
+	if keepKey != "" {
+		protected[keepKey] = struct{}{}
+	}
+	for _, okKey := range openKeys {
+		for k := range w.graph.DownwardClosure(okKey) {
+			protected[k] = struct{}{}
+		}
+	}
+
+	type candidate struct {
+		key      string
+		lastUsed uint64
+	}
+
+	w.graphOpMu.Lock()
+	w.mu.Lock()
+
+	totalExt := 0
+	var candidates []candidate
+	for k, rec := range w.docs {
+		if rec == nil || !rec.isExternal {
+			continue
+		}
+		if _, open := w.openDocs[k]; open {
+			continue
+		}
+		totalExt++
+		if _, prot := protected[k]; prot {
+			continue
+		}
+		candidates = append(candidates, candidate{
+			key:      k,
+			lastUsed: rec.lastUsed.Load(),
+		})
+	}
+
+	excess := totalExt - limit
+	var evicted []string
+	if excess > 0 && len(candidates) > 0 {
+		slices.SortFunc(candidates, func(a, b candidate) int {
+			return cmp.Or(
+				cmp.Compare(a.lastUsed, b.lastUsed),
+				cmp.Compare(a.key, b.key),
+			)
+		})
+		n := min(excess, len(candidates))
+		evicted = make([]string, 0, n)
+		for i := range n {
+			k := candidates[i].key
+			w.removeDocLocked(k)
+			evicted = append(evicted, k)
+		}
+	}
+	w.mu.Unlock()
+
+	// Remove evicted external nodes from the graph only when no remaining document imports them,
+	// so closed workspace files retain their include edges and seamlessly reload on demand.
+	for _, k := range evicted {
+		if len(w.graph.ImportedBy(k)) == 0 {
+			w.graph.Remove(k)
+		}
+	}
+	w.graphOpMu.Unlock()
 }
 
 func (w *Workspace) resolvePathForKey(key string) string {
@@ -1066,6 +1460,7 @@ func (w *Workspace) getDocLocked(key string) *parser.Document {
 		return od.doc
 	}
 	if rec, ok := w.docs[key]; ok && rec.doc != nil {
+		rec.lastUsed.Store(w.accessSeq.Add(1))
 		return rec.doc
 	}
 	return nil
@@ -1092,6 +1487,11 @@ func (w *Workspace) addIndexEntriesLocked(rec *indexedDoc) {
 		return
 	}
 
+	var explicitLocals map[string]map[string]struct{}
+	if rec.skipLocalVars {
+		explicitLocals = buildExplicitLocalMap(doc)
+	}
+
 	funcDisplay := make(map[string]string, len(doc.Functions))
 	for i := range doc.Functions {
 		fn := &doc.Functions[i]
@@ -1112,7 +1512,8 @@ func (w *Workspace) addIndexEntriesLocked(rec *indexedDoc) {
 		byURI := w.funcIndex[fn.LowerName]
 		if byURI == nil {
 			byURI = make(map[string][]SymbolEntry)
-			w.funcIndex[fn.LowerName] = byURI
+			// Clone outer map key so superseded open/closed source buffers are never pinned.
+			w.funcIndex[strings.Clone(fn.LowerName)] = byURI
 		}
 		byURI[rec.key] = append(byURI[rec.key], entry)
 	}
@@ -1120,6 +1521,9 @@ func (w *Workspace) addIndexEntriesLocked(rec *indexedDoc) {
 	for i := range doc.Variables {
 		v := &doc.Variables[i]
 		if v.LowerName == "" {
+			continue
+		}
+		if rec.skipLocalVars && isExplicitLocalDecl(*v) {
 			continue
 		}
 		kind := protocol.SymbolKindVariable
@@ -1149,7 +1553,7 @@ func (w *Workspace) addIndexEntriesLocked(rec *indexedDoc) {
 		byURI := w.varIndex[v.LowerName]
 		if byURI == nil {
 			byURI = make(map[string][]SymbolEntry)
-			w.varIndex[v.LowerName] = byURI
+			w.varIndex[strings.Clone(v.LowerName)] = byURI
 		}
 		byURI[rec.key] = append(byURI[rec.key], entry)
 	}
@@ -1157,6 +1561,9 @@ func (w *Workspace) addIndexEntriesLocked(rec *indexedDoc) {
 	for i := range doc.References {
 		ref := doc.References[i]
 		if ref.LowerName == "" {
+			continue
+		}
+		if rec.skipLocalVars && isShadowedLocalRef(ref, explicitLocals) {
 			continue
 		}
 		entry := RefEntry{
@@ -1170,7 +1577,7 @@ func (w *Workspace) addIndexEntriesLocked(rec *indexedDoc) {
 		byURI := w.refIndex[ref.LowerName]
 		if byURI == nil {
 			byURI = make(map[string][]RefEntry)
-			w.refIndex[ref.LowerName] = byURI
+			w.refIndex[strings.Clone(ref.LowerName)] = byURI
 		}
 		byURI[rec.key] = append(byURI[rec.key], entry)
 	}
@@ -1203,7 +1610,22 @@ func (w *Workspace) removeIndexEntriesLocked(old *indexedDoc) {
 	}
 }
 
-func buildIndexedDoc(key string, doc *parser.Document, incVer uint64, targets []resolvedTarget, hasUnresolved bool) *indexedDoc {
+func buildIndexedDoc(
+	key string,
+	doc *parser.Document,
+	incVer uint64,
+	targets []resolvedTarget,
+	hasUnresolved bool,
+	checkedAt time.Time,
+	checkedFS uint64,
+	isExternal bool,
+	skipLocalVars bool,
+) *indexedDoc {
+	var explicitLocals map[string]map[string]struct{}
+	if skipLocalVars {
+		explicitLocals = buildExplicitLocalMap(doc)
+	}
+
 	funcSeen := make(map[string]struct{}, len(doc.Functions))
 	funcKeys := make([]string, 0, len(doc.Functions))
 	for i := range doc.Functions {
@@ -1220,39 +1642,99 @@ func buildIndexedDoc(key string, doc *parser.Document, incVer uint64, targets []
 	varSeen := make(map[string]struct{}, len(doc.Variables))
 	varKeys := make([]string, 0, len(doc.Variables))
 	for i := range doc.Variables {
-		k := doc.Variables[i].LowerName
-		if k == "" {
+		v := doc.Variables[i]
+		if v.LowerName == "" {
 			continue
 		}
-		if _, dup := varSeen[k]; !dup {
-			varSeen[k] = struct{}{}
-			varKeys = append(varKeys, k)
+		if skipLocalVars && isExplicitLocalDecl(v) {
+			continue
+		}
+		if _, dup := varSeen[v.LowerName]; !dup {
+			varSeen[v.LowerName] = struct{}{}
+			varKeys = append(varKeys, v.LowerName)
 		}
 	}
 
 	refSeen := make(map[string]struct{}, len(doc.References))
 	refKeys := make([]string, 0, len(doc.References))
 	for i := range doc.References {
-		k := doc.References[i].LowerName
-		if k == "" {
+		ref := doc.References[i]
+		if ref.LowerName == "" {
 			continue
 		}
-		if _, dup := refSeen[k]; !dup {
-			refSeen[k] = struct{}{}
-			refKeys = append(refKeys, k)
+		if skipLocalVars && isShadowedLocalRef(ref, explicitLocals) {
+			continue
+		}
+		if _, dup := refSeen[ref.LowerName]; !dup {
+			refSeen[ref.LowerName] = struct{}{}
+			refKeys = append(refKeys, ref.LowerName)
 		}
 	}
 
 	return &indexedDoc{
-		key:               key,
-		doc:               doc,
-		funcKeys:          funcKeys,
-		varKeys:           varKeys,
-		refKeys:           refKeys,
-		resolvedAtVersion: incVer,
-		resolvedTargets:   targets,
-		hasUnresolvedInc:  hasUnresolved,
+		key:                 key,
+		doc:                 doc,
+		funcKeys:            shrinkStringSlice(funcKeys),
+		varKeys:             shrinkStringSlice(varKeys),
+		refKeys:             shrinkStringSlice(refKeys),
+		resolvedAtVersion:   incVer,
+		resolvedTargets:     targets,
+		hasUnresolvedInc:    hasUnresolved,
+		unresolvedCheckedAt: checkedAt,
+		unresolvedCheckedFS: checkedFS,
+		isExternal:          isExternal,
+		skipLocalVars:       skipLocalVars,
 	}
+}
+
+func isExplicitLocalDecl(v parser.VarDecl) bool {
+	return v.FuncName != "" && (v.Scope == parser.ScopeLocal || v.Scope == parser.ScopeParam)
+}
+
+func buildExplicitLocalMap(doc *parser.Document) map[string]map[string]struct{} {
+	if doc == nil {
+		return nil
+	}
+	var locals map[string]map[string]struct{}
+	for i := range doc.Variables {
+		v := doc.Variables[i]
+		if !isExplicitLocalDecl(v) || v.LowerName == "" {
+			continue
+		}
+		if locals == nil {
+			locals = make(map[string]map[string]struct{})
+		}
+		fnMap := locals[v.FuncName]
+		if fnMap == nil {
+			fnMap = make(map[string]struct{})
+			locals[v.FuncName] = fnMap
+		}
+		fnMap[v.LowerName] = struct{}{}
+	}
+	return locals
+}
+
+func isShadowedLocalRef(ref parser.SymbolRef, explicitLocals map[string]map[string]struct{}) bool {
+	if ref.Kind != parser.RefVariable || ref.FuncName == "" || explicitLocals == nil {
+		return false
+	}
+	if fnMap := explicitLocals[ref.FuncName]; fnMap != nil {
+		_, shadowed := fnMap[ref.LowerName]
+		return shadowed
+	}
+	return false
+}
+
+func shrinkStringSlice(s []string) []string {
+	if len(s) == 0 {
+		return nil
+	}
+	if cap(s) == len(s) {
+		return s
+	}
+	out := make([]string, len(s))
+	copy(out, s)
+	return out
 }
 
 func resolveDocIncludes(fromFile string, doc *parser.Document, includeDirs []string) ([]resolvedTarget, bool) {
@@ -1431,6 +1913,95 @@ func isPathUnderAnyRoot(filePath string, roots []string) bool {
 		} else if strings.HasPrefix(fp, cr+"/") {
 			return true
 		}
+	}
+	return false
+}
+
+type rootIgnoreEntry struct {
+	canonRoot string
+	matcher   *gitIgnoreMatcher
+}
+
+func loadRootMatchers(roots []string) []rootIgnoreEntry {
+	if len(roots) == 0 {
+		return nil
+	}
+	out := make([]rootIgnoreEntry, 0, len(roots))
+	for _, rawRoot := range roots {
+		normRoot := normalizeDiskPath(rawRoot)
+		cr := CanonicalPath(normRoot)
+		if cr == "" {
+			continue
+		}
+		out = append(out, rootIgnoreEntry{
+			canonRoot: cr,
+			matcher:   loadGitIgnore(normRoot),
+		})
+	}
+	return out
+}
+
+func isAllowedWorkspaceFile(filePath string, cfg Config) bool {
+	if filePath == "" || len(cfg.Roots) == 0 {
+		return false
+	}
+	return isAllowedWorkspaceFileWithMatchers(filePath, cfg, loadRootMatchers(cfg.Roots))
+}
+
+func isAllowedWorkspaceFileWithMatchers(filePath string, cfg Config, rootMatchers []rootIgnoreEntry) bool {
+	fp := CanonicalPath(normalizeDiskPath(filePath))
+	if fp == "" || len(rootMatchers) == 0 {
+		return false
+	}
+
+	for _, rm := range rootMatchers {
+		var relSlash string
+		if strings.HasSuffix(rm.canonRoot, "/") {
+			if !strings.HasPrefix(fp, rm.canonRoot) {
+				continue
+			}
+			relSlash = fp[len(rm.canonRoot):]
+		} else {
+			if !strings.HasPrefix(fp, rm.canonRoot+"/") {
+				continue
+			}
+			relSlash = fp[len(rm.canonRoot)+1:]
+		}
+		if relSlash == "" {
+			continue
+		}
+		if !isExcludedRelativeFile(relSlash, cfg.ExcludeGlobs, rm.matcher) {
+			return true
+		}
+	}
+	return false
+}
+
+func isExcludedRelativeFile(relSlash string, excludeGlobs []string, ignoreRules *gitIgnoreMatcher) bool {
+	segs := strings.Split(relSlash, "/")
+	if len(segs) == 0 {
+		return true
+	}
+	baseName := segs[len(segs)-1]
+	if !strings.EqualFold(filepath.Ext(baseName), ".au3") {
+		return true
+	}
+
+	// Check every ancestor directory against default exclusions, ExcludeGlobs, and .gitignore.
+	for i := 0; i < len(segs)-1; i++ {
+		dirName := segs[i]
+		dirRel := strings.Join(segs[:i+1], "/")
+		if isDefaultExcludedDir(dirName) ||
+			matchesAnyGlob(excludeGlobs, dirRel, dirName, true) ||
+			ignoreRules.matches(dirRel, true) {
+			return true
+		}
+	}
+
+	if isDefaultExcludedFile(baseName) ||
+		matchesAnyGlob(excludeGlobs, relSlash, baseName, false) ||
+		ignoreRules.matches(relSlash, false) {
+		return true
 	}
 	return false
 }

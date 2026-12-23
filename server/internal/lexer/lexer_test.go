@@ -423,3 +423,61 @@ $x = ($v1 ^ 2) ? $v1 : $1`
 		}
 	}
 }
+
+func TestLex_CompactAllocationsAndSkipUnusedLower(t *testing.T) {
+	// ~350 KB script dominated by a large #cs...#ce block comment and a 256 KB uppercase hex string.
+	hexPayload := strings.Repeat("ABCDEF0123456789", 16*1024) // 256 KB
+	blockComment := "#cs\n" + strings.Repeat("UPPERCASE BLOCK COMMENT LINE\n", 4096) + "#ce\n"
+	src := blockComment + "; UPPERCASE LINE COMMENT\nLocal $bBlob = \"" + hexPayload + "\"\nLocal $n = 0xDEADBEEF\n"
+
+	res := Lex(src)
+	if len(res.Errors) != 0 {
+		t.Fatalf("unexpected lex errors: %+v", res.Errors)
+	}
+
+	// Token slice capacity must be shrunk tightly to actual token count (not len(src)/6 ≈ 60k+ tokens).
+	if cap(res.Tokens) > 64 || cap(res.Tokens) != len(res.Tokens) {
+		t.Errorf("cap(res.Tokens) = %d (len=%d), expected exact tightly shrunk capacity <= 64", cap(res.Tokens), len(res.Tokens))
+	}
+
+	// Both block and line comments must not allocate unused Lower copies.
+	if len(res.Comments) != 2 {
+		t.Fatalf("got %d comments, want 2", len(res.Comments))
+	}
+	for i, c := range res.Comments {
+		if c.Lower != "" {
+			t.Fatalf("comment[%d].Lower = %q, want empty (unused)", i, c.Lower)
+		}
+	}
+
+	// TokenString and TokenNumber must not allocate unused Lower copies, while
+	// TokenIdent and TokenVariable retain lowercased forms.
+	var sawString, sawNumber, sawIdent, sawVar bool
+	for _, tok := range res.Tokens {
+		switch tok.Kind {
+		case TokenString:
+			sawString = true
+			if tok.Lower != "" {
+				t.Errorf("TokenString.Lower = %q, want empty", tok.Lower)
+			}
+		case TokenNumber:
+			sawNumber = true
+			if tok.Lower != "" {
+				t.Errorf("TokenNumber.Lower = %q, want empty", tok.Lower)
+			}
+		case TokenIdent:
+			sawIdent = true
+			if tok.Lower != strings.ToLower(tok.Text) {
+				t.Errorf("TokenIdent.Lower = %q, want %q", tok.Lower, strings.ToLower(tok.Text))
+			}
+		case TokenVariable:
+			sawVar = true
+			if tok.Lower != strings.ToLower(tok.Text) {
+				t.Errorf("TokenVariable.Lower = %q, want %q", tok.Lower, strings.ToLower(tok.Text))
+			}
+		}
+	}
+	if !sawString || !sawNumber || !sawIdent || !sawVar {
+		t.Fatalf("missing expected token kinds: str=%v num=%v ident=%v var=%v", sawString, sawNumber, sawIdent, sawVar)
+	}
+}

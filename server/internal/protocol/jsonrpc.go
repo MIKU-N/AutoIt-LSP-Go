@@ -16,6 +16,10 @@ import (
 // MaxMessageSize limits a single LSP Content-Length frame to prevent OOM on corrupt input.
 const MaxMessageSize = 64 * 1024 * 1024 // 64 MiB
 
+// defaultMaxConcurrentRequests caps concurrently executing LSP request handlers so
+// rapid bursts (e.g. cancelled completions) cannot exhaust memory simultaneously.
+const defaultMaxConcurrentRequests = 64
+
 // Handler processes incoming LSP requests and notifications.
 //
 // For notifications (req.IsNotification() == true), Handle is invoked
@@ -43,6 +47,7 @@ type Conn struct {
 	r       *bufio.Reader
 	w       *bufio.Writer
 	handler Handler
+	reqSem  chan struct{}
 
 	writeMu sync.Mutex
 
@@ -61,6 +66,7 @@ func NewConn(r io.Reader, w io.Writer, handler Handler) *Conn {
 		r:        bufio.NewReaderSize(r, 64*1024),
 		w:        bufio.NewWriterSize(w, 64*1024),
 		handler:  handler,
+		reqSem:   make(chan struct{}, defaultMaxConcurrentRequests),
 		inflight: make(map[string]context.CancelFunc),
 	}
 }
@@ -363,6 +369,24 @@ func (c *Conn) dispatchRequest(parentCtx context.Context, req *RequestMessage) {
 			}
 		}()
 
+		if reqCtx.Err() != nil {
+			_ = c.reply(reqCopy.ID, nil, NewError(CodeRequestCancelled, "request cancelled"))
+			return
+		}
+		if c.reqSem != nil {
+			select {
+			case c.reqSem <- struct{}{}:
+				defer func() { <-c.reqSem }()
+			case <-reqCtx.Done():
+				_ = c.reply(reqCopy.ID, nil, NewError(CodeRequestCancelled, "request cancelled"))
+				return
+			}
+			if reqCtx.Err() != nil {
+				_ = c.reply(reqCopy.ID, nil, NewError(CodeRequestCancelled, "request cancelled"))
+				return
+			}
+		}
+
 		if c.handler == nil {
 			_ = c.reply(reqCopy.ID, nil, NewError(CodeMethodNotFound, fmt.Sprintf("no handler for %s", reqCopy.Method)))
 			return
@@ -379,6 +403,10 @@ func (c *Conn) dispatchRequest(parentCtx context.Context, req *RequestMessage) {
 				return
 			}
 			_ = c.reply(reqCopy.ID, nil, NewError(CodeInternalError, err.Error()))
+			return
+		}
+		if reqCtx.Err() != nil {
+			_ = c.reply(reqCopy.ID, nil, NewError(CodeRequestCancelled, "request cancelled"))
 			return
 		}
 

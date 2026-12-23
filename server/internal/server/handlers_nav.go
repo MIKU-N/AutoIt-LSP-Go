@@ -581,26 +581,33 @@ func (s *Server) handleReferences(ctx context.Context, params protocol.Reference
 	}
 
 	s.ws.EnsureIncludedIndexed(uri, defaultIncludeDepth)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
-	return s.collectSymbolLocations(doc, uri, pos.Line, tok, params.Context.IncludeDeclaration), nil
+	return s.collectSymbolLocations(ctx, doc, uri, pos.Line, tok, params.Context.IncludeDeclaration)
 }
 
 // collectSymbolLocations gathers deduplicated locations for a variable or function token,
 // enforcing strict function-local scoping for local/parameter variables and shadowing checks
 // for global variables. Shared by both `textDocument/references` and `textDocument/rename`.
 func (s *Server) collectSymbolLocations(
+	ctx context.Context,
 	doc *parser.Document,
 	uri protocol.DocumentURI,
 	line int,
 	tok lexer.Token,
 	includeDeclaration bool,
-) []protocol.Location {
+) ([]protocol.Location, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	col := newLocationCollector()
 
 	switch tok.Kind {
 	case lexer.TokenVariable:
 		if len(tok.Text) <= 1 {
-			return []protocol.Location{}
+			return []protocol.Location{}, nil
 		}
 		if enclosing := doc.EnclosingFunction(line); enclosing != nil && s.isScopedLocalVariable(doc, uri, tok.Lower, enclosing.LowerName) {
 			// Strictly confined to the enclosing function of the current document.
@@ -611,19 +618,25 @@ func (s *Server) collectSymbolLocations(
 					}
 				}
 			}
-			for _, ref := range doc.References {
+			for i, ref := range doc.References {
+				if i&255 == 0 && ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
 				if ref.Kind == parser.RefVariable && ref.LowerName == tok.Lower && ref.FuncName == enclosing.LowerName {
 					col.addLexerRange(doc.URI, ref.Range)
 				}
 			}
-			return col.sorted()
+			return col.sorted(), nil
 		}
 
 		// Global / script-level variable across workspace.
 		// Track which (canonicalURI, funcLower) pairs explicitly shadow tok.Lower with a local/param.
 		shadowed := make(map[string]map[string]bool)
 		varDecls := s.ws.FindVariables(tok.Lower)
-		for _, entry := range varDecls {
+		for i, entry := range varDecls {
+			if i&255 == 0 && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			if entry.FuncName != "" && isExplicitLocalVarScope(entry.Scope) {
 				ck := workspace.CanonicalURI(entry.URI)
 				if shadowed[ck] == nil {
@@ -644,7 +657,10 @@ func (s *Server) collectSymbolLocations(
 			return false
 		}
 
-		for _, entry := range varDecls {
+		for i, entry := range varDecls {
+			if i&255 == 0 && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			if isGlobalVarScope(entry.Scope, entry.FuncName) {
 				if includeDeclaration {
 					col.addLexerRange(entry.URI, entry.SelectionRange)
@@ -656,33 +672,45 @@ func (s *Server) collectSymbolLocations(
 			}
 		}
 
-		for _, ref := range s.ws.FindReferences(tok.Lower, parser.RefVariable) {
+		for i, ref := range s.ws.FindReferences(tok.Lower, parser.RefVariable) {
+			if i&255 == 0 && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			if isShadowed(ref.URI, ref.FuncName) {
 				continue
 			}
 			col.addLexerRange(ref.URI, ref.Range)
 		}
-		return col.sorted()
+		return col.sorted(), nil
 
 	case lexer.TokenIdent:
 		if isAutoItKeyword(tok.Lower) || isPrecededByDot(doc, tok) {
-			return []protocol.Location{}
+			return []protocol.Location{}, nil
 		}
 		if includeDeclaration {
-			for _, fn := range s.ws.FindFunctions(tok.Lower) {
+			for i, fn := range s.ws.FindFunctions(tok.Lower) {
+				if i&255 == 0 && ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
 				col.addLexerRange(fn.URI, fn.SelectionRange)
 			}
 		}
-		for _, ref := range s.ws.FindReferences(tok.Lower, parser.RefFuncCall) {
+		for i, ref := range s.ws.FindReferences(tok.Lower, parser.RefFuncCall) {
+			if i&255 == 0 && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			col.addLexerRange(ref.URI, ref.Range)
 		}
-		for _, ref := range s.ws.FindReferences(tok.Lower, parser.RefIdent) {
+		for i, ref := range s.ws.FindReferences(tok.Lower, parser.RefIdent) {
+			if i&255 == 0 && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			col.addLexerRange(ref.URI, ref.Range)
 		}
-		return col.sorted()
+		return col.sorted(), nil
 
 	default:
-		return []protocol.Location{}
+		return []protocol.Location{}, nil
 	}
 }
 
@@ -1044,7 +1072,10 @@ func (s *Server) handleWorkspaceSymbol(ctx context.Context, params protocol.Work
 
 	entries := s.ws.SearchWorkspaceSymbols(params.Query, defaultWorkspaceLimit)
 	out := make([]protocol.SymbolInformation, 0, len(entries))
-	for _, e := range entries {
+	for i, e := range entries {
+		if i&255 == 0 && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		out = append(out, protocol.SymbolInformation{
 			Name:          e.Name,
 			Kind:          e.Kind,
@@ -1210,8 +1241,14 @@ func (s *Server) handleRename(ctx context.Context, params protocol.RenameParams)
 	}
 
 	s.ws.EnsureIncludedIndexed(uri, defaultIncludeDepth)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
-	locs := s.collectSymbolLocations(doc, uri, params.Position.Line, tok, true)
+	locs, err := s.collectSymbolLocations(ctx, doc, uri, params.Position.Line, tok, true)
+	if err != nil {
+		return nil, err
+	}
 	changes := make(map[protocol.DocumentURI][]protocol.TextEdit)
 	for _, loc := range locs {
 		changes[loc.URI] = append(changes[loc.URI], protocol.TextEdit{

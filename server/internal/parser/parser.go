@@ -1064,34 +1064,15 @@ func (p *parserState) scanExpression(tokens []lexer.Token) {
 			// Function call: `Callee(...)`.
 			if i+1 < len(tokens) && tokens[i+1].Kind == lexer.TokenLParen {
 				rparenIdx := matchParen[i+1]
-				var argTokens []lexer.Token
 				endPos := tokens[len(tokens)-1].Range.End
 				if rparenIdx > i+1 {
-					argTokens = tokens[i+2 : rparenIdx]
 					endPos = tokens[rparenIdx].Range.End
-				} else if i+2 < len(tokens) {
-					argTokens = tokens[i+2:]
-				}
-
-				argSegs := splitTopLevelCommas(argTokens)
-				var argRanges []lexer.Range
-				if len(argSegs) > 0 {
-					argRanges = make([]lexer.Range, 0, len(argSegs))
-					for _, seg := range argSegs {
-						if len(seg) > 0 {
-							argRanges = append(argRanges, lexer.Range{
-								Start: seg[0].Range.Start,
-								End:   seg[len(seg)-1].Range.End,
-							})
-						}
-					}
 				}
 
 				p.doc.Calls = append(p.doc.Calls, CallSite{
 					Callee:      tok.Text,
 					LowerCallee: tok.Lower,
 					Range:       lexer.Range{Start: tok.Range.Start, End: endPos},
-					ArgRanges:   argRanges,
 				})
 				p.doc.References = append(p.doc.References, SymbolRef{
 					Name:      tok.Text,
@@ -1102,8 +1083,17 @@ func (p *parserState) scanExpression(tokens []lexer.Token) {
 				})
 
 				// Detect Opt("MustDeclareVars", 1) / AutoItSetOption("MustDeclareVars", 1).
-				if (tok.Lower == "opt" || tok.Lower == "autoitsetoption") && len(argSegs) >= 2 {
-					p.checkMustDeclareVars(argSegs[0], argSegs[1])
+				if tok.Lower == "opt" || tok.Lower == "autoitsetoption" {
+					var argTokens []lexer.Token
+					if rparenIdx > i+1 {
+						argTokens = tokens[i+2 : rparenIdx]
+					} else if i+2 < len(tokens) {
+						argTokens = tokens[i+2:]
+					}
+					argSegs := splitTopLevelCommas(argTokens)
+					if len(argSegs) >= 2 {
+						p.checkMustDeclareVars(argSegs[0], argSegs[1])
+					}
 				}
 				continue
 			}

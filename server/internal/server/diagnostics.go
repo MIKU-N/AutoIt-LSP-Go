@@ -50,8 +50,7 @@ func (s *Server) scheduleDiagnostics(uri protocol.DocumentURI, useTempFile bool)
 		prev.Stop()
 	}
 
-	s.diagGen[ck]++
-	gen := s.diagGen[ck]
+	gen := s.bumpDiagGenLocked(ck)
 
 	var timer *time.Timer
 	timer = time.AfterFunc(delay, func() {
@@ -98,8 +97,7 @@ func (s *Server) triggerDiagnostics(uri protocol.DocumentURI, useTempFile bool) 
 		prev.Stop()
 		delete(s.timers, ck)
 	}
-	s.diagGen[ck]++
-	gen := s.diagGen[ck]
+	gen := s.bumpDiagGenLocked(ck)
 	ctx := s.diagCtx
 	s.diagWG.Add(1)
 	s.diagMu.Unlock()
@@ -171,7 +169,7 @@ func (s *Server) runDiagnostics(ctx context.Context, uri protocol.DocumentURI, u
 	// Atomically verify staleness + update OwnerTracker under diagMu so a concurrent
 	// didClose or newer edit can never be overwritten by an older diagnostic result.
 	s.diagMu.Lock()
-	stale := s.diagStopped || s.diagGen[ck] != gen || !s.ws.IsOpen(uri) || !s.getSettings().EnableDiagnostics
+	stale := s.diagStopped || gen == 0 || s.diagGen[ck] != gen || !s.ws.IsOpen(uri) || !s.getSettings().EnableDiagnostics
 	var toPublish map[string][]protocol.Diagnostic
 	if !stale {
 		toPublish = s.owners.Update(ck, byFile)
@@ -263,7 +261,8 @@ func (s *Server) clearDiagnosticsOnClose(uri protocol.DocumentURI) {
 			t.Stop()
 			delete(s.timers, ck)
 		}
-		s.diagGen[ck]++
+		delete(s.diagGen, ck)
+		delete(s.recentSaves, ck)
 		updates = s.owners.RemoveOwner(ck)
 		s.diagMu.Unlock()
 	}
@@ -290,14 +289,8 @@ func (s *Server) clearAllDiagnostics() {
 		t.Stop()
 		delete(s.timers, k)
 	}
-	for k := range s.diagGen {
-		s.diagGen[k]++
-	}
-	for _, u := range openURIs {
-		if ck := workspace.CanonicalURI(u); ck != "" {
-			s.diagGen[ck]++
-		}
-	}
+	clear(s.diagGen)
+	clear(s.recentSaves)
 	toClear := s.owners.ClearAll()
 	s.diagMu.Unlock()
 
@@ -316,9 +309,64 @@ func (s *Server) clearAllDiagnostics() {
 	s.publishDiagnosticsMap(clearMap)
 }
 
+func (s *Server) bumpDiagGenLocked(ck string) uint64 {
+	s.nextDiagGen++
+	gen := s.nextDiagGen
+	s.diagGen[ck] = gen
+	return gen
+}
+
+func (s *Server) recordRecentSave(ck string) {
+	if ck == "" {
+		return
+	}
+	now := time.Now()
+	s.diagMu.Lock()
+	s.recentSaves[ck] = now
+	s.diagMu.Unlock()
+}
+
+func (s *Server) wasRecentlySaved(ck string) bool {
+	if ck == "" {
+		return false
+	}
+	now := time.Now()
+	s.diagMu.Lock()
+	ts, ok := s.recentSaves[ck]
+	if ok && now.Sub(ts) > recentSaveWindow {
+		delete(s.recentSaves, ck)
+		ok = false
+	}
+	s.diagMu.Unlock()
+	return ok
+}
+
+func (s *Server) cleanDiagGenForDeleted(ck string) {
+	if ck == "" {
+		return
+	}
+	prefix := strings.TrimRight(ck, "/") + "/"
+	s.diagMu.Lock()
+	defer s.diagMu.Unlock()
+	for k := range s.diagGen {
+		if k == ck || strings.HasPrefix(k, prefix) {
+			delete(s.diagGen, k)
+			if t, ok := s.timers[k]; ok {
+				t.Stop()
+				delete(s.timers, k)
+			}
+		}
+	}
+	for k := range s.recentSaves {
+		if k == ck || strings.HasPrefix(k, prefix) {
+			delete(s.recentSaves, k)
+		}
+	}
+}
+
 func (s *Server) isCurrentDiagGen(canonicalURI string, gen uint64) bool {
 	s.diagMu.Lock()
-	ok := !s.diagStopped && s.diagGen[canonicalURI] == gen
+	ok := !s.diagStopped && gen != 0 && s.diagGen[canonicalURI] == gen
 	s.diagMu.Unlock()
 	return ok
 }

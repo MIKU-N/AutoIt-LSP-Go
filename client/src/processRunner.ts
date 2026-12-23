@@ -97,7 +97,7 @@ function formatArgsForDisplay(args: string[]): string {
     .join(' ');
 }
 
-function terminateProcessTree(child: cp.ChildProcess): Promise<void> {
+export function terminateProcessTree(child: cp.ChildProcess): Promise<void> {
   return new Promise(resolve => {
     const pid = child.pid;
     if (process.platform === 'win32' && pid !== undefined) {

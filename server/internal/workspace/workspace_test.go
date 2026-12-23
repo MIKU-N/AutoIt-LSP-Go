@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unsafe"
 
 	"github.com/MIKU-N/AutoIt-LSP-Go/server/internal/parser"
 	"github.com/MIKU-N/AutoIt-LSP-Go/server/internal/protocol"
@@ -753,4 +754,437 @@ func TestWorkspaceConcurrentAccessRace(t *testing.T) {
 	}
 
 	wg.Wait()
+}
+
+func stringPinsBuffer(s, buf string) bool {
+	if len(s) == 0 || len(buf) == 0 {
+		return false
+	}
+	p := uintptr(unsafe.Pointer(unsafe.StringData(s)))
+	start := uintptr(unsafe.Pointer(unsafe.StringData(buf)))
+	return p >= start && p < start+uintptr(len(buf))
+}
+
+func TestCompactedNonOpenDocsVsFullOpenDocs(t *testing.T) {
+	root := t.TempDir()
+	diskPath := filepath.Join(root, "bg.au3")
+	mustWriteFile(t, diskPath, strings.Join([]string{
+		`#include-once`,
+		`Global Const $BG_CONST = 1`,
+		`Func _BgFunc($x)`,
+		`    Local $y = $BG_CONST + $x`,
+		`    Return $y`,
+		`EndFunc`,
+	}, "\n"))
+
+	ws := NewWorkspace(Config{Roots: []string{root}})
+	if err := ws.ScanWorkspace(t.Context()); err != nil {
+		t.Fatalf("ScanWorkspace: %v", err)
+	}
+
+	uri := PathToURI(diskPath)
+	bgDoc, ok := ws.GetDocument(uri)
+	if !ok || bgDoc == nil {
+		t.Fatalf("expected scanned doc to be indexed")
+	}
+	if bgDoc.Lines != nil || bgDoc.Tokens != nil || bgDoc.Comments != nil || bgDoc.Calls != nil || bgDoc.References != nil {
+		t.Fatalf("expected non-open scanned doc to be compacted (Lines=%v Tokens=%d Comments=%d Calls=%d Refs=%d)",
+			bgDoc.Lines != nil, len(bgDoc.Tokens), len(bgDoc.Comments), len(bgDoc.Calls), len(bgDoc.References))
+	}
+	if len(bgDoc.Functions) != 1 || bgDoc.Functions[0].Name != "_BgFunc" {
+		t.Fatalf("compacted doc lost Functions: %+v", bgDoc.Functions)
+	}
+	if len(ws.FindReferences("$bg_const", parser.RefVariable)) != 1 {
+		t.Fatalf("expected inverted refIndex to remain populated after compacting non-open doc")
+	}
+
+	// Opening the file produces a full uncompacted AST.
+	ws.OpenDocument(uri, 1, "Func _OpenEdit()\n\tReturn 1\nEndFunc\n")
+	openDoc, ok := ws.GetDocument(uri)
+	if !ok || openDoc.Lines == nil || len(openDoc.Tokens) == 0 {
+		t.Fatalf("expected open document to keep full Lines and Tokens")
+	}
+
+	// Closing reverts to compacted on-disk AST.
+	ws.CloseDocument(uri)
+	revertedDoc, ok := ws.GetDocument(uri)
+	if !ok || revertedDoc == nil {
+		t.Fatalf("expected reverted workspace doc after CloseDocument")
+	}
+	if revertedDoc.Lines != nil || revertedDoc.Tokens != nil {
+		t.Fatalf("expected CloseDocument on-disk restore to store compacted doc")
+	}
+	if len(ws.FindFunctions("_bgfunc")) != 1 || len(ws.FindFunctions("_openedit")) != 0 {
+		t.Fatalf("expected inverted index to revert cleanly on CloseDocument")
+	}
+}
+
+func TestIndexWatchedFileExclusionsAndMaxFiles(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+
+	mustWriteFile(t, filepath.Join(root, ".gitignore"), "ignored_sub/\n*.gen.au3\n")
+
+	good1 := filepath.Join(root, "a.au3")
+	good2 := filepath.Join(root, "b.au3")
+	good3 := filepath.Join(root, "c.au3")
+	backup := filepath.Join(root, "BackUp", "a_old1.au3")
+	oldFile := filepath.Join(root, "_old2.au3")
+	vendorFile := filepath.Join(root, "vendor", "lib.au3")
+	gitIgnored := filepath.Join(root, "ignored_sub", "x.au3")
+	genIgnored := filepath.Join(root, "auto.gen.au3")
+	txtFile := filepath.Join(root, "notes.txt")
+	outsideFile := filepath.Join(outside, "ext.au3")
+
+	mustWriteFile(t, good1, "Func _Good1()\nEndFunc\n")
+	mustWriteFile(t, good2, "Func _Good2()\nEndFunc\n")
+	mustWriteFile(t, good3, "Func _Good3()\nEndFunc\n")
+	mustWriteFile(t, backup, "Func _SkipBackup()\nEndFunc\n")
+	mustWriteFile(t, oldFile, "Func _SkipOld()\nEndFunc\n")
+	mustWriteFile(t, vendorFile, "Func _SkipVendor()\nEndFunc\n")
+	mustWriteFile(t, gitIgnored, "Func _SkipGitIgnore()\nEndFunc\n")
+	mustWriteFile(t, genIgnored, "Func _SkipGen()\nEndFunc\n")
+	mustWriteFile(t, txtFile, "Func _SkipTxt()\nEndFunc\n")
+	mustWriteFile(t, outsideFile, "Func _SkipOutside()\nEndFunc\n")
+
+	ws := NewWorkspace(Config{
+		Roots:        []string{root},
+		ExcludeGlobs: []string{"**/vendor/**"},
+		MaxFiles:     2,
+	})
+
+	// Excluded and outside-root files must be ignored cleanly.
+	for _, p := range []string{backup, oldFile, vendorFile, gitIgnored, genIgnored, txtFile, outsideFile} {
+		doc, err := ws.IndexWatchedFile(p)
+		if err != nil || doc != nil {
+			t.Fatalf("IndexWatchedFile(%q) = (%v, %v), want (nil, nil)", p, doc, err)
+		}
+	}
+	if ws.DocumentCount() != 0 {
+		t.Fatalf("DocumentCount = %d, want 0 after excluded watched files", ws.DocumentCount())
+	}
+
+	// First two allowed files are indexed up to MaxFiles=2.
+	if doc, err := ws.IndexWatchedFile(good1); err != nil || doc == nil {
+		t.Fatalf("IndexWatchedFile(good1) = (%v, %v)", doc, err)
+	}
+	if doc, err := ws.IndexWatchedFile(good2); err != nil || doc == nil {
+		t.Fatalf("IndexWatchedFile(good2) = (%v, %v)", doc, err)
+	}
+	if ws.DocumentCount() != 2 {
+		t.Fatalf("DocumentCount = %d, want 2", ws.DocumentCount())
+	}
+
+	// Third new file must be skipped due to MaxFiles=2.
+	if doc, err := ws.IndexWatchedFile(good3); err != nil || doc != nil {
+		t.Fatalf("IndexWatchedFile(good3 over MaxFiles) = (%v, %v), want (nil, nil)", doc, err)
+	}
+	if ws.DocumentCount() != 2 {
+		t.Fatalf("DocumentCount = %d, want 2 after MaxFiles cap", ws.DocumentCount())
+	}
+
+	// Updating an already-indexed file still succeeds even at MaxFiles cap.
+	mustWriteFile(t, good1, "Func _Good1Updated()\nEndFunc\n")
+	if doc, err := ws.IndexWatchedFile(good1); err != nil || doc == nil {
+		t.Fatalf("IndexWatchedFile(good1 update) = (%v, %v)", doc, err)
+	}
+	if len(ws.FindFunctions("_good1updated")) != 1 || len(ws.FindFunctions("_good1")) != 0 {
+		t.Fatalf("expected watched update of existing file to refresh index")
+	}
+
+	// Closing an excluded file opened directly must NOT restore it into the index.
+	backupURI := PathToURI(backup)
+	ws.OpenDocument(backupURI, 1, "Func _TempBackupOpen()\nEndFunc\n")
+	ws.CloseDocument(backupURI)
+	if _, found := ws.GetDocument(backupURI); found {
+		t.Fatalf("excluded BackUp file should not be re-indexed on CloseDocument")
+	}
+}
+
+func TestRemoveURIDirectoryPrefixAndUpdateConfigPruning(t *testing.T) {
+	rootA := t.TempDir()
+	rootB := t.TempDir()
+
+	subA := filepath.Join(rootA, "sub", "a.au3")
+	subNested := filepath.Join(rootA, "sub", "deep", "b.au3")
+	subOpen := filepath.Join(rootA, "sub", "open.au3")
+	sub2File := filepath.Join(rootA, "sub2", "keep.au3")
+	vendorFile := filepath.Join(rootA, "vendor", "v.au3")
+	rootBFile := filepath.Join(rootB, "other.au3")
+
+	mustWriteFile(t, subA, "#include \"deep/b.au3\"\nFunc _SubA()\nEndFunc\n")
+	mustWriteFile(t, subNested, "Func _SubNested()\nEndFunc\n")
+	mustWriteFile(t, subOpen, "Func _SubOpenDisk()\nEndFunc\n")
+	mustWriteFile(t, sub2File, "Func _Sub2Keep()\nEndFunc\n")
+	mustWriteFile(t, vendorFile, "Func _VendorFn()\nEndFunc\n")
+	mustWriteFile(t, rootBFile, "Func _RootBFn()\nEndFunc\n")
+
+	ws := NewWorkspace(Config{Roots: []string{rootA, rootB}})
+	if err := ws.ScanWorkspace(t.Context()); err != nil {
+		t.Fatalf("ScanWorkspace: %v", err)
+	}
+
+	// Keep sub/open.au3 open so directory removal preserves open overlays.
+	openURI := PathToURI(subOpen)
+	ws.OpenDocument(openURI, 1, "Func _SubOpenOverlay()\nEndFunc\n")
+
+	// Delete directory rootA/sub: must remove a.au3 and deep/b.au3, preserve sub/open.au3 and sub2/keep.au3.
+	ws.RemoveURI(PathToURI(filepath.Join(rootA, "sub")))
+
+	if _, found := ws.GetDocument(PathToURI(subA)); found {
+		t.Errorf("sub/a.au3 should have been removed by directory RemoveURI")
+	}
+	if _, found := ws.GetDocument(PathToURI(subNested)); found {
+		t.Errorf("sub/deep/b.au3 should have been removed by directory RemoveURI")
+	}
+	if len(ws.FindFunctions("_suba")) != 0 || len(ws.FindFunctions("_subnested")) != 0 {
+		t.Errorf("functions from deleted directory remained in funcIndex")
+	}
+	if len(ws.Graph().Imports(PathToURI(subA))) != 0 || len(ws.Graph().ImportedBy(PathToURI(subNested))) != 0 {
+		t.Errorf("graph edges from deleted directory were not cleaned")
+	}
+	if !ws.IsOpen(openURI) || len(ws.FindFunctions("_subopenoverlay")) != 1 {
+		t.Errorf("open document under deleted directory must be preserved until CloseDocument")
+	}
+	if _, found := ws.GetDocument(PathToURI(sub2File)); !found {
+		t.Errorf("sibling directory sub2/keep.au3 must NOT be removed by RemoveURI(sub)")
+	}
+
+	// UpdateConfig removing rootB and excluding vendor/** must prune both immediately.
+	ws.UpdateConfig(Config{
+		Roots:        []string{rootA},
+		ExcludeGlobs: []string{"**/vendor/**"},
+	})
+	if _, found := ws.GetDocument(PathToURI(rootBFile)); found {
+		t.Errorf("doc from removed rootB should be pruned by UpdateConfig")
+	}
+	if _, found := ws.GetDocument(PathToURI(vendorFile)); found {
+		t.Errorf("doc matching new ExcludeGlobs should be pruned by UpdateConfig")
+	}
+	if len(ws.FindFunctions("_rootbfn")) != 0 || len(ws.FindFunctions("_vendorfn")) != 0 {
+		t.Errorf("pruned functions remained in funcIndex after UpdateConfig")
+	}
+	if _, found := ws.GetDocument(PathToURI(sub2File)); !found {
+		t.Errorf("remaining allowed workspace doc sub2/keep.au3 should stay indexed")
+	}
+
+	// AllFunctions returns only the remaining indexed functions in deterministic order.
+	allFns := ws.AllFunctions()
+	if len(allFns) != 2 || allFns[0].LowerName != "_sub2keep" || allFns[1].LowerName != "_subopenoverlay" {
+		t.Fatalf("AllFunctions() = %+v, want [_sub2keep, _subopenoverlay]", allFns)
+	}
+}
+
+func TestExternalIncludeLRUEvictionAndLocalRefFiltering(t *testing.T) {
+	wsRoot := t.TempDir()
+	extDir := t.TempDir()
+
+	// Create 6 external include files; each has a global constant, a function, and local variable refs.
+	extPaths := make([]string, 6)
+	for i := range 6 {
+		p := filepath.Join(extDir, fmt.Sprintf("Ext%d.au3", i))
+		extPaths[i] = p
+		mustWriteFile(t, p, fmt.Sprintf(strings.Join([]string{
+			`Global Const $EXT_G_%d = %d`,
+			`Func _ExtFn%d($pLocal)`,
+			`    Local $iScratch = $pLocal + $EXT_G_%d`,
+			`    Return $iScratch`,
+			`EndFunc`,
+		}, "\n"), i, i, i, i))
+	}
+
+	mainA := filepath.Join(wsRoot, "mainA.au3")
+	mainB := filepath.Join(wsRoot, "mainB.au3")
+	mustWriteFile(t, mainA, "#include <Ext0.au3>\n#include <Ext1.au3>\n")
+	mustWriteFile(t, mainB, "#include <Ext2.au3>\n#include <Ext3.au3>\n#include <Ext4.au3>\n#include <Ext5.au3>\n")
+
+	ws := NewWorkspace(Config{
+		Roots:        []string{wsRoot},
+		IncludePaths: []string{extDir},
+	})
+	ws.maxExternalDocs = 3
+
+	if err := ws.ScanWorkspace(t.Context()); err != nil {
+		t.Fatalf("ScanWorkspace: %v", err)
+	}
+
+	// Open mainA so Ext0 and Ext1 are protected by an active open document's closure.
+	mainAURI := PathToURI(mainA)
+	ws.OpenDocument(mainAURI, 1, "#include <Ext0.au3>\n#include <Ext1.au3>\n")
+	ws.EnsureIncludedIndexed(mainAURI, defaultIncludeDepth)
+
+	// External local vars ($iscratch, $plocal) must not pollute varIndex/refIndex,
+	// while global constants ($ext_g_0) and functions (_extfn0) ARE indexed.
+	if len(ws.FindVariables("$iscratch")) != 0 || len(ws.FindReferences("$iscratch", parser.RefVariable)) != 0 {
+		t.Errorf("external non-open local variable $iScratch should not pollute varIndex/refIndex")
+	}
+	if len(ws.FindVariables("$ext_g_0")) != 1 || len(ws.FindReferences("$ext_g_0", parser.RefVariable)) != 1 {
+		t.Errorf("external global $EXT_G_0 declaration and reference must remain indexed")
+	}
+
+	// Now index Ext2..Ext5 via closed mainB. Cap is 3; Ext0 & Ext1 are protected by open mainA,
+	// so total non-open external docs must stay bounded at 3 and Ext0 & Ext1 must survive!
+	ws.EnsureIncludedIndexed(PathToURI(mainB), defaultIncludeDepth)
+
+	extIndexed := 0
+	for _, p := range extPaths {
+		if _, ok := ws.GetDocumentByPath(p); ok {
+			extIndexed++
+		}
+	}
+	if extIndexed > 3 {
+		t.Fatalf("external doc count = %d, want <= 3 (LRU cap)", extIndexed)
+	}
+	if _, ok := ws.GetDocumentByPath(extPaths[0]); !ok {
+		t.Errorf("Ext0.au3 in active open document closure should not be evicted")
+	}
+	if _, ok := ws.GetDocumentByPath(extPaths[1]); !ok {
+		t.Errorf("Ext1.au3 in active open document closure should not be evicted")
+	}
+
+	// Closing mainA unprotects Ext0 & Ext1 cleanly.
+	ws.CloseDocument(mainAURI)
+}
+
+func TestSubstringNonPinningInInvertedIndicesAndApplyContentChanges(t *testing.T) {
+	root := t.TempDir()
+	fileA := filepath.Join(root, "a.au3")
+	fileB := filepath.Join(root, "b.au3")
+
+	mustWriteFile(t, fileB, strings.Join([]string{
+		`Global $shared_var = 1`,
+		`Func shared_fn()`,
+		`    Return $shared_var + shared_ref()`,
+		`EndFunc`,
+	}, "\n"))
+
+	ws := NewWorkspace(Config{Roots: []string{root}})
+
+	// Open fileA FIRST with a large padded lowercase source so it is the first inserter
+	// of "$shared_var", "shared_fn", and "shared_ref" into w.varIndex/w.funcIndex/w.refIndex.
+	bigPad := strings.Repeat("; huge padding line for pinning check\n", 4096)
+	oldSrc := "Global $shared_var = 2\nFunc shared_fn()\n\tReturn $shared_var + shared_ref()\nEndFunc\n" + bigPad
+	uriA := PathToURI(fileA)
+	ws.OpenDocument(uriA, 1, oldSrc)
+
+	// Index fileB so all three lowercase symbols are shared across two files.
+	if _, err := ws.IndexFile(fileB); err != nil {
+		t.Fatalf("IndexFile(fileB): %v", err)
+	}
+
+	// Edit fileA to a completely different tiny buffer, then check surviving outer map keys.
+	ws.ChangeDocument(uriA, 2, "Func _tiny()\nEndFunc\n")
+
+	ws.mu.RLock()
+	for k := range ws.funcIndex {
+		if stringPinsBuffer(k, oldSrc) {
+			t.Errorf("funcIndex key %q still pins superseded fileA source buffer", k)
+		}
+	}
+	for k := range ws.varIndex {
+		if stringPinsBuffer(k, oldSrc) {
+			t.Errorf("varIndex key %q still pins superseded fileA source buffer", k)
+		}
+	}
+	for k := range ws.refIndex {
+		if stringPinsBuffer(k, oldSrc) {
+			t.Errorf("refIndex key %q still pins superseded fileA source buffer", k)
+		}
+	}
+	ws.mu.RUnlock()
+	runtime.KeepAlive(oldSrc)
+
+	// Pure suffix deletion via ApplyContentChanges shrinking >50% must release the old backing buffer.
+	shrinkURI := "untitled:shrink-test"
+	largePrefix := "Local $x = 1\n"
+	largeTail := strings.Repeat("; tail\n", 4096)
+	largeInitial := largePrefix + largeTail
+	ws.OpenDocument(shrinkURI, 1, largeInitial)
+
+	if _, err := ws.ApplyContentChanges(shrinkURI, 2, []protocol.TextDocumentContentChangeEvent{
+		{
+			Range: &protocol.Range{
+				Start: protocol.Position{Line: 1, Character: 0},
+				End:   protocol.Position{Line: 4097, Character: 0},
+			},
+			Text: "",
+		},
+	}); err != nil {
+		t.Fatalf("ApplyContentChanges shrink failed: %v", err)
+	}
+
+	gotText, _, ok := ws.GetSource(shrinkURI)
+	if !ok || gotText != largePrefix {
+		t.Fatalf("got shrunk text %q (ok=%v), want %q", gotText, ok, largePrefix)
+	}
+	if stringPinsBuffer(gotText, largeInitial) {
+		t.Errorf("shrunk open document text still pins large pre-deletion backing array")
+	}
+	runtime.KeepAlive(largeInitial)
+}
+
+func TestWorkspaceConcurrentEnsureIncludeAndMemoryChurn(t *testing.T) {
+	wsRoot := t.TempDir()
+	extDir := t.TempDir()
+
+	for i := range 20 {
+		p := filepath.Join(extDir, fmt.Sprintf("Lib%02d.au3", i))
+		body := strings.Repeat(fmt.Sprintf("; comment padding %d\n", i), 200)
+		mustWriteFile(t, p, fmt.Sprintf("Global Const $C_%02d = %d\nFunc _LibFn%02d($a)\n\tLocal $tmp = $a + $C_%02d\n\tReturn $tmp\nEndFunc\n%s", i, i, i, i, body))
+	}
+
+	mainPath := filepath.Join(wsRoot, "main.au3")
+	var incLines strings.Builder
+	for i := range 20 {
+		fmt.Fprintf(&incLines, "#include <Lib%02d.au3>\n", i)
+	}
+	incLines.WriteString("#include \"does_not_exist.au3\"\nFunc _Main()\nEndFunc\n")
+	mustWriteFile(t, mainPath, incLines.String())
+
+	ws := NewWorkspace(Config{
+		Roots:        []string{wsRoot},
+		IncludePaths: []string{extDir},
+		MaxFiles:     100,
+	})
+	ws.maxExternalDocs = 8
+	if err := ws.ScanWorkspace(t.Context()); err != nil {
+		t.Fatalf("ScanWorkspace: %v", err)
+	}
+
+	mainURI := PathToURI(mainPath)
+
+	// Concurrent EnsureIncludedIndexed (tests single-flight dedup & unresolved cooldown under -race).
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Go(func() {
+			ws.EnsureIncludedIndexed(mainURI, defaultIncludeDepth)
+		})
+	}
+	wg.Wait()
+
+	// Concurrent IndexFile vs RemoveURI race stress.
+	tempFile := filepath.Join(wsRoot, "churn.au3")
+	mustWriteFile(t, tempFile, "Func _Churn()\nEndFunc\n")
+	for range 20 {
+		var rwg sync.WaitGroup
+		rwg.Go(func() { _, _ = ws.IndexFile(tempFile) })
+		rwg.Go(func() { ws.RemoveURI(PathToURI(tempFile)) })
+		rwg.Wait()
+	}
+	ws.RemoveURI(PathToURI(tempFile))
+	if _, ok := ws.GetDocument(PathToURI(tempFile)); ok {
+		t.Fatalf("churn.au3 should be removed after final RemoveURI")
+	}
+
+	// Verify external docs remain bounded and heap settles low after GC.
+	runtime.GC()
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	if ws.DocumentCount() > 1+ws.maxExternalDocs {
+		t.Fatalf("DocumentCount() = %d, expected <= %d (1 workspace + %d external cap)",
+			ws.DocumentCount(), 1+ws.maxExternalDocs, ws.maxExternalDocs)
+	}
+	if ms.HeapAlloc > 64<<20 {
+		t.Fatalf("unexpectedly high HeapAlloc after GC: %d bytes", ms.HeapAlloc)
+	}
 }

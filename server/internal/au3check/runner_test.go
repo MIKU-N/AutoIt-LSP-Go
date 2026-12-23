@@ -9,11 +9,13 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/MIKU-N/AutoIt-LSP-Go/server/internal/parser"
 	"github.com/MIKU-N/AutoIt-LSP-Go/server/internal/protocol"
@@ -867,4 +869,319 @@ func hasFlagPair(args []string, flag, value string) bool {
 		}
 	}
 	return false
+}
+
+func stringAliases(sub, parent string) bool {
+	if len(sub) == 0 || len(parent) == 0 {
+		return false
+	}
+	subPtr := uintptr(unsafe.Pointer(unsafe.StringData(sub)))
+	parentStart := uintptr(unsafe.Pointer(unsafe.StringData(parent)))
+	parentEnd := parentStart + uintptr(len(parent))
+	return subPtr >= parentStart && subPtr < parentEnd
+}
+
+func TestParseOutputClonesStrings(t *testing.T) {
+	primary := `C:\proj\main.au3`
+	incPath := `C:\proj\inc\helper.au3`
+
+	// Embed diagnostic lines inside a large output string so any uncloned substring
+	// would pin the entire backing array in OwnerTracker.
+	var sb strings.Builder
+	sb.WriteString(strings.Repeat("padding-line-without-diagnostics\n", 8192))
+	fmt.Fprintf(&sb, "\"%s\"(10,5) : error: $missingMain: undeclared global variable.\r\n", primary)
+	fmt.Fprintf(&sb, "\"%s\"(3,12) : warning: $unusedInc: declared, but not used.\r\n", incPath)
+	sb.WriteString(strings.Repeat("trailing-padding-line\n", 4096))
+	output := sb.String()
+
+	byFile := ParseOutput(output, primary, "", nil)
+	tracker := NewOwnerTracker()
+	pub := tracker.Update(primary, byFile)
+
+	// Keep output live across pointer comparisons so newly allocated strings cannot
+	// legitimately reuse output's address range.
+	defer runtime.KeepAlive(output)
+
+	for fileKey, diags := range byFile {
+		if stringAliases(fileKey, output) {
+			t.Errorf("ParseOutput map key %q aliases full AU3Check output buffer", fileKey)
+		}
+		for _, d := range diags {
+			if stringAliases(d.Message, output) {
+				t.Errorf("ParseOutput diagnostic message %q aliases full AU3Check output buffer", d.Message)
+			}
+		}
+	}
+
+	if len(pub[incPath]) != 1 {
+		t.Fatalf("expected 1 tracked diagnostic for %q, got %+v", incPath, pub[incPath])
+	}
+	for fileKey, diags := range pub {
+		if stringAliases(fileKey, output) {
+			t.Errorf("OwnerTracker display path %q aliases full AU3Check output buffer", fileKey)
+		}
+		for _, d := range diags {
+			if stringAliases(d.Message, output) {
+				t.Errorf("OwnerTracker diagnostic message %q aliases full AU3Check output buffer", d.Message)
+			}
+		}
+	}
+}
+
+func TestParseOutputCompactedLookupDocLazyLexAndFallback(t *testing.T) {
+	tmpDir := t.TempDir()
+	mainPath := filepath.Join(tmpDir, "main.au3")
+	incPath := filepath.Join(tmpDir, "inc.au3")
+	missingPath := filepath.Join(tmpDir, "deleted_inc.au3")
+	unindexedPath := filepath.Join(tmpDir, "unindexed_inc.au3")
+
+	mainSrc := "#include \"inc.au3\"\nLocal $x = 1\n"
+	incSrc := strings.Join([]string{
+		"Global $sharedBad = $otherMissing",
+		"Local $y = MissingFunc(1, 2)",
+	}, "\n")
+	unindexedSrc := "Local $v = $evictedVar\n"
+
+	if err := os.WriteFile(incPath, []byte(incSrc), 0o600); err != nil {
+		t.Fatalf("write inc.au3: %v", err)
+	}
+	if err := os.WriteFile(unindexedPath, []byte(unindexedSrc), 0o600); err != nil {
+		t.Fatalf("write unindexed_inc.au3: %v", err)
+	}
+
+	mainDoc := parser.Parse("file://"+filepath.ToSlash(mainPath), mainSrc)
+	// Simulate compacted non-open Workspace.docs entries (Lines == nil, Tokens == nil).
+	compactedIncDoc := parser.Parse("file://"+filepath.ToSlash(incPath), incSrc)
+	compactedIncDoc.Lines = nil
+	compactedIncDoc.Tokens = nil
+
+	compactedMissingDoc := &parser.Document{URI: "file://" + filepath.ToSlash(missingPath)}
+
+	lookup := func(p string) *parser.Document {
+		switch {
+		case pathsEqual(p, mainPath):
+			return mainDoc
+		case pathsEqual(p, incPath):
+			return compactedIncDoc
+		case pathsEqual(p, missingPath):
+			return compactedMissingDoc
+		default:
+			return nil
+		}
+	}
+
+	output := strings.Join([]string{
+		fmt.Sprintf(`"%s"(1,21) : error: $otherMissing: undeclared global variable.`, incPath),
+		fmt.Sprintf(`"%s"(2,23) : error: MissingFunc(): undefined function.`, incPath),
+		fmt.Sprintf(`"%s"(5,9) : error: $gone: undeclared global variable.`, missingPath),
+		fmt.Sprintf(`"%s"(1,12) : error: $evictedVar: undeclared global variable.`, unindexedPath),
+	}, "\n")
+
+	byFile := ParseOutput(output, mainPath, "", lookup)
+
+	// 1. Compacted readable included file lazily lexed for exact token & call-ident expansion.
+	incDiags := byFile[incPath]
+	if len(incDiags) != 2 {
+		t.Fatalf("expected 2 inc diagnostics, got %d: %+v", len(incDiags), incDiags)
+	}
+	wantVarRange := protocol.Range{
+		Start: protocol.Position{Line: 0, Character: 20},
+		End:   protocol.Position{Line: 0, Character: 33},
+	}
+	if incDiags[0].Range != wantVarRange {
+		t.Errorf("compacted inc var range = %+v, want %+v", incDiags[0].Range, wantVarRange)
+	}
+	wantFuncRange := protocol.Range{
+		Start: protocol.Position{Line: 1, Character: 11},
+		End:   protocol.Position{Line: 1, Character: 22},
+	}
+	if incDiags[1].Range != wantFuncRange {
+		t.Errorf("compacted inc func range = %+v, want %+v", incDiags[1].Range, wantFuncRange)
+	}
+	// Ensure caller's compacted Document was NOT mutated or retained with lexed buffers.
+	if compactedIncDoc.Lines != nil || len(compactedIncDoc.Tokens) != 0 {
+		t.Errorf("compactedIncDoc was mutated: Lines=%v len(Tokens)=%d", compactedIncDoc.Lines != nil, len(compactedIncDoc.Tokens))
+	}
+
+	// 2. Compacted unreadable/deleted included file falls back cleanly to raw [col0, col0+1].
+	missingDiags := byFile[missingPath]
+	if len(missingDiags) != 1 {
+		t.Fatalf("expected 1 missing-file diagnostic, got %+v", missingDiags)
+	}
+	wantRawRange := protocol.Range{
+		Start: protocol.Position{Line: 4, Character: 8},
+		End:   protocol.Position{Line: 4, Character: 9},
+	}
+	if missingDiags[0].Range != wantRawRange {
+		t.Errorf("unreadable compacted fallback range = %+v, want %+v", missingDiags[0].Range, wantRawRange)
+	}
+
+	// 3. Unindexed/evicted on-disk included file (LookupDoc returns nil) still lazily expands.
+	unindexedDiags := byFile[unindexedPath]
+	if len(unindexedDiags) != 1 {
+		t.Fatalf("expected 1 unindexed-file diagnostic, got %+v", unindexedDiags)
+	}
+	wantEvictedRange := protocol.Range{
+		Start: protocol.Position{Line: 0, Character: 11},
+		End:   protocol.Position{Line: 0, Character: 22},
+	}
+	if unindexedDiags[0].Range != wantEvictedRange {
+		t.Errorf("unindexed on-disk range = %+v, want %+v", unindexedDiags[0].Range, wantEvictedRange)
+	}
+
+	// 4. End-to-end through Runner.Check with compacted LookupDoc.
+	r := NewRunner(Config{
+		CheckPath: "/fake/AU3Check.exe",
+		ExecFunc: func(ctx context.Context, exe string, args []string, dir string) ([]byte, error) {
+			return []byte(fmt.Sprintf(`"%s"(1,21) : error: $otherMissing: undeclared global variable.`, incPath)), &ExitCodeError{Code: 2}
+		},
+	})
+	res, err := r.Check(t.Context(), CheckRequest{
+		FilePath: mainPath,
+		Source:   mainSrc,
+		Doc:      mainDoc,
+		LookupDoc: func(p string) *parser.Document {
+			if pathsEqual(p, incPath) {
+				return compactedIncDoc
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Runner.Check failed: %v", err)
+	}
+	if len(res.ByFile[incPath]) != 1 || res.ByFile[incPath][0].Range != wantVarRange {
+		t.Errorf("Runner.Check compacted inc diagnostics = %+v, want range %+v", res.ByFile[incPath], wantVarRange)
+	}
+}
+
+func TestLimitedBufferAndBoundedExecWaitDelay(t *testing.T) {
+	t.Run("limitedBuffer caps capture and drains excess", func(t *testing.T) {
+		lb := newLimitedBuffer(10)
+		n, err := lb.Write([]byte("012345"))
+		if err != nil || n != 6 || lb.Truncated() {
+			t.Fatalf("first write: n=%d err=%v truncated=%v", n, err, lb.Truncated())
+		}
+		n, err = lb.Write([]byte("6789ABCDEF"))
+		if err != nil || n != 10 || !lb.Truncated() {
+			t.Fatalf("second write: n=%d err=%v truncated=%v", n, err, lb.Truncated())
+		}
+		n, err = lb.Write([]byte("more"))
+		if err != nil || n != 4 || !lb.Truncated() {
+			t.Fatalf("third write: n=%d err=%v truncated=%v", n, err, lb.Truncated())
+		}
+		if got := string(lb.Bytes()); got != "0123456789" {
+			t.Errorf("Bytes() = %q, want %q", got, "0123456789")
+		}
+
+		zero := newLimitedBuffer(0)
+		n, err = zero.Write([]byte("abc"))
+		if err != nil || n != 3 || !zero.Truncated() || len(zero.Bytes()) != 0 {
+			t.Errorf("zero-limit buffer: n=%d err=%v truncated=%v bytes=%q", n, err, zero.Truncated(), zero.Bytes())
+		}
+	})
+
+	t.Run("execCommandBounded caps subprocess stdout without EPIPE", func(t *testing.T) {
+		t.Setenv("GO_WANT_AU3CHECK_HELPER", "flood")
+		out, err := execCommandBounded(
+			t.Context(),
+			os.Args[0],
+			[]string{"-test.run=^TestAU3CheckHelperProcess$"},
+			"",
+			256,
+			2*time.Second,
+		)
+		if err != nil {
+			t.Fatalf("execCommandBounded(flood) returned error: %v", err)
+		}
+		if len(out) != 256 {
+			t.Errorf("captured len = %d, want 256", len(out))
+		}
+		if !strings.HasPrefix(string(out), "FLOOD-LINE-") {
+			t.Errorf("unexpected captured prefix: %q", string(out[:min(len(out), 32)]))
+		}
+	})
+
+	t.Run("execCommandBounded WaitDelay unblocks lingering grandchild pipe", func(t *testing.T) {
+		pidFile := filepath.Join(t.TempDir(), "grandchild.pid")
+		t.Cleanup(func() {
+			raw, err := os.ReadFile(pidFile)
+			if err != nil {
+				return
+			}
+			pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+			if err != nil || pid <= 0 {
+				return
+			}
+			if proc, err := os.FindProcess(pid); err == nil {
+				_ = proc.Kill()
+			}
+		})
+
+		t.Setenv("GO_WANT_AU3CHECK_HELPER", "waitdelay")
+		t.Setenv("GO_AU3CHECK_PID_FILE", pidFile)
+
+		start := time.Now()
+		out, err := execCommandBounded(
+			t.Context(),
+			os.Args[0],
+			[]string{"-test.run=^TestAU3CheckHelperProcess$"},
+			"",
+			4096,
+			150*time.Millisecond,
+		)
+		elapsed := time.Since(start)
+
+		if !errors.Is(err, exec.ErrWaitDelay) {
+			t.Fatalf("expected exec.ErrWaitDelay, got err=%v (elapsed=%v, out=%q)", err, elapsed, string(out))
+		}
+		if elapsed >= 2*time.Second {
+			t.Errorf("WaitDelay took too long: %v (grandchild sleeps 3s)", elapsed)
+		}
+		if !strings.Contains(string(out), "parent-exiting") {
+			t.Errorf("expected captured output before WaitDelay, got %q", string(out))
+		}
+	})
+}
+
+func TestAU3CheckHelperProcess(t *testing.T) {
+	mode := os.Getenv("GO_WANT_AU3CHECK_HELPER")
+	if mode == "" {
+		return
+	}
+
+	switch mode {
+	case "flood":
+		// Emit >128 KiB (exceeding typical 64 KiB OS pipe buffers) to prove
+		// limitedBuffer drains excess bytes without blocking or causing EPIPE.
+		chunk := []byte("FLOOD-LINE-0123456789abcdef0123\n")
+		for range 4096 {
+			_, _ = os.Stdout.Write(chunk)
+		}
+		os.Exit(0)
+
+	case "waitdelay":
+		grandchild := exec.Command(os.Args[0], "-test.run=^TestAU3CheckHelperProcess$")
+		env := make([]string, 0, len(os.Environ())+1)
+		for _, kv := range os.Environ() {
+			if !strings.HasPrefix(kv, "GO_WANT_AU3CHECK_HELPER=") {
+				env = append(env, kv)
+			}
+		}
+		grandchild.Env = append(env, "GO_WANT_AU3CHECK_HELPER=holdpipe")
+		grandchild.Stdout = os.Stdout
+		grandchild.Stderr = os.Stderr
+		if err := grandchild.Start(); err != nil {
+			os.Exit(2)
+		}
+		if pidFile := os.Getenv("GO_AU3CHECK_PID_FILE"); pidFile != "" {
+			_ = os.WriteFile(pidFile, []byte(strconv.Itoa(grandchild.Process.Pid)), 0o600)
+		}
+		_, _ = os.Stdout.WriteString("parent-exiting\n")
+		os.Exit(0)
+
+	case "holdpipe":
+		time.Sleep(3 * time.Second)
+		os.Exit(0)
+	}
 }

@@ -24,6 +24,7 @@ const (
 	defaultDebounceMs     = 400
 	defaultIncludeDepth   = 4
 	defaultWorkspaceLimit = 200
+	recentSaveWindow      = 2 * time.Second
 )
 
 type logLevel int
@@ -217,7 +218,9 @@ type Server struct {
 	diagMu      sync.Mutex
 	diagStopped bool
 	timers      map[string]*time.Timer
+	nextDiagGen uint64
 	diagGen     map[string]uint64
+	recentSaves map[string]time.Time
 	diagCtx     context.Context
 	diagCancel  context.CancelFunc
 	diagWG      sync.WaitGroup
@@ -227,7 +230,7 @@ type Server struct {
 func New(opts Options) *Server {
 	ver := strings.TrimSpace(opts.Version)
 	if ver == "" {
-		ver = "0.2.2"
+		ver = "0.2.3"
 	}
 	logger := opts.Logger
 	if logger == nil {
@@ -244,19 +247,20 @@ func New(opts Options) *Server {
 	diagCtx, diagCancel := context.WithCancel(context.Background())
 
 	s := &Server{
-		version:    ver,
-		logger:     logger,
-		logToFile:  opts.LogToFile,
-		execFunc:   opts.ExecFunc,
-		builtins:   builtins.Default(),
-		ws:         ws,
-		owners:     au3check.NewOwnerTracker(),
-		settings:   cfg,
-		logLvl:     parseLogLevel(cfg.LSP.LogLevel),
-		timers:     make(map[string]*time.Timer),
-		diagGen:    make(map[string]uint64),
-		diagCtx:    diagCtx,
-		diagCancel: diagCancel,
+		version:     ver,
+		logger:      logger,
+		logToFile:   opts.LogToFile,
+		execFunc:    opts.ExecFunc,
+		builtins:    builtins.Default(),
+		ws:          ws,
+		owners:      au3check.NewOwnerTracker(),
+		settings:    cfg,
+		logLvl:      parseLogLevel(cfg.LSP.LogLevel),
+		timers:      make(map[string]*time.Timer),
+		diagGen:     make(map[string]uint64),
+		recentSaves: make(map[string]time.Time),
+		diagCtx:     diagCtx,
+		diagCancel:  diagCancel,
 	}
 
 	s.runner = au3check.NewRunner(s.buildRunnerConfig(cfg))
@@ -300,6 +304,8 @@ func (s *Server) stopBackgroundWork() {
 		t.Stop()
 		delete(s.timers, k)
 	}
+	clear(s.diagGen)
+	clear(s.recentSaves)
 	diagCancel := s.diagCancel
 	s.diagCancel = nil
 	s.diagMu.Unlock()
@@ -446,6 +452,12 @@ func (s *Server) Handle(ctx context.Context, req *protocol.RequestMessage) (any,
 			return nil, err
 		}
 		return s.handleCompletion(ctx, params)
+	case "completionItem/resolve":
+		var item protocol.CompletionItem
+		if err := unmarshalParams(req.Params, &item); err != nil {
+			return nil, err
+		}
+		return s.handleCompletionResolve(ctx, item)
 	case "textDocument/hover":
 		var params protocol.HoverParams
 		if err := unmarshalParams(req.Params, &params); err != nil {
@@ -572,6 +584,7 @@ func (s *Server) handleInitialize(_ context.Context, raw json.RawMessage) (any, 
 			},
 			CompletionProvider: &protocol.CompletionOptions{
 				TriggerCharacters: []string{".", "$", "#", "@"},
+				ResolveProvider:   true,
 			},
 			HoverProvider: true,
 			SignatureHelpProvider: &protocol.SignatureHelpOptions{
@@ -882,6 +895,7 @@ func (s *Server) handleDidSave(raw json.RawMessage) {
 
 	filePath := workspace.URIToPath(uri)
 	useTemp := filePath == "" || !fileExists(filePath)
+	s.recordRecentSave(workspace.CanonicalURI(uri))
 	s.triggerDiagnostics(uri, useTemp)
 
 	// Re-check any currently open documents that transitively `#include` this saved file.
@@ -922,10 +936,14 @@ func (s *Server) handleDidChangeWatchedFiles(raw json.RawMessage) {
 		case protocol.FileCreated, protocol.FileChanged:
 			if !s.ws.IsOpen(ev.URI) {
 				if p := workspace.URIToPath(ev.URI); p != "" {
-					if _, err := s.ws.IndexFile(p); err != nil {
+					if _, err := s.ws.IndexWatchedFile(p); err != nil {
 						s.logDebug("failed to index watched file %s: %v", p, err)
 					}
 				}
+			} else if s.wasRecentlySaved(ck) {
+				// handleDidSave already triggered diagnostics for this open document
+				// and its reverse open dependents; skip the redundant watcher echo.
+				continue
 			}
 			for dep := range s.ws.Graph().ReverseClosure(ck) {
 				affectedReverse[dep] = struct{}{}
@@ -936,6 +954,7 @@ func (s *Server) handleDidChangeWatchedFiles(raw json.RawMessage) {
 				affectedReverse[dep] = struct{}{}
 			}
 			deletedSet[ck] = struct{}{}
+			s.cleanDiagGenForDeleted(ck)
 			// RemoveURI preserves open editor overlays automatically.
 			s.ws.RemoveURI(ev.URI)
 		}

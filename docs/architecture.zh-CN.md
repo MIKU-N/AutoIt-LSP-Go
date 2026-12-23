@@ -58,7 +58,7 @@ AutoIt LSP (Go) 采用 **轻量级 VS Code 客户端 + 独立单二进制 Go 1.2
   - 监听配置与工作区文件夹变更，实时通过 `workspace/didChangeConfiguration` 推送到 Go LSP；当 `autoit.lsp.path` 变化时自动重启语言服务器。
 - **Windows 工具链与文档格式化**（`commands.ts`、`processRunner.ts`、`formatter.ts`）：
   - 统一管理运行、编译、构建、语法检查、Tidy、帮助、Au3Info、Koda 等本地命令，终止脚本时在 Windows 上使用 `taskkill /PID <pid> /T /F` 清理整棵子进程树。
-  - 文档格式化（`AutoItFormatterController`）仅在 Windows 且 `AutoIt3.exe` 与 `AutoIt3Wrapper.au3` 均存在时动态注册，通过临时目录写入副本调用 `/Tidy` 后整体替换文档内容（带 15 秒超时与取消支持），避免直接改写未保存的原文件。
+  - 文档格式化（`AutoItFormatterController`）仅在 Windows 且 `AutoIt3.exe` 与 `AutoIt3Wrapper.au3` 均存在时动态注册，通过临时目录写入副本调用 `/Tidy` 后整体替换文档内容（带 15 秒超时、取消支持、清理临时目录前通过 `taskkill /T /F` 终止 Windows 进程树以及 `1 MiB` 输出捕获上限），避免直接改写未保存的原文件。
 - **只读内置虚拟文档提供器（`autoit-builtin:`）**（`extension.ts`、`commands.ts`）：
   - 注册 `vscode.workspace.registerTextDocumentContentProvider("autoit-builtin", ...)` 及 `onDidChange` 事件源，响应 `autoit-builtin:///builtins.au3` 文档加载，通过自定义 LSP 请求 `autoit/virtualDocument`（参数 `{ uri }`，返回 `{ content }`）向 Go 服务端拉取只读 AutoIt3 声明存根。
   - 若语言服务器正在启动或重启中，提供器会等待进行中的启动流程（并响应取消令牌），重启完成后主动触发 `onDidChange` 刷新已打开的虚拟文档；服务不可用时返回本地化 AutoIt 注释占位内容而不抛未捕获异常。
@@ -79,9 +79,10 @@ AutoIt LSP (Go) 采用 **轻量级 VS Code 客户端 + 独立单二进制 Go 1.2
 ## 3. JSON-RPC 传输与并发调度（`server/internal/protocol/`）
 
 - **标准帧协议**：`Conn` 基于 64 KiB 缓冲读写 `Content-Length` 帧，单条消息设有 64 MiB 上限防止畸形输入导致内存溢出。
-- **有序通知 + 并发请求**：
+- **有序通知 + 有界并发请求**：
   - 所有 **Notification**（如 `textDocument/didOpen`、`didChange`、`didSave`、`didClose`、`didChangeConfiguration`）在读取循环中**严格串行处理**，确保增量文档变更与状态更新的因果顺序。
-  - 所有 **Request**（如补全、悬停、跳转、查找引用、重命名）在独立 goroutine 中**并发执行**，并绑定可取消的 `context.Context`，完整响应客户端发出的 `$/cancelRequest`（通过规范化 JSON-RPC ID 匹配数值和字符串 ID）。
+  - 所有 **Request**（如补全、悬停、跳转、查找引用、重命名）在可取消 goroutine 中**并发执行**，并受 64 路并发信号量（`Conn.reqSem`，在 goroutine 内获取以保证串行读取与 `$/cancelRequest` 循环永不阻塞）约束。各处理器在耗时循环内持续检查 `ctx.Err()`，`Conn` 在序列化响应前亦再次检查 `reqCtx.Err()`，已取消请求直接返回 `-32800`（`RequestCancelled`）而不序列化大型负载。
+- **默认 LSP 软内存上限**：在 LSP 模式（`--stdio`，不影响 `--version` 与 `--dap`）下，当 `GOMEMLIMIT` 未设置或为空时，`main.go` 默认通过 `debug.SetMemoryLimit(512 << 20)` 设置 `512 MiB` 的 Go 软内存上限，同时完全尊重用户显式配置的 `GOMEMLIMIT`（如 `GOMEMLIMIT=off`）。
 - **增量文本同步**：声明 `PositionEncoding: "utf-16"` 与 `TextDocumentSyncKind.Incremental`，按 UTF-16 范围精准应用局部编辑。
 - **结构化服务端日志（`window/logMessage`）**：在已连接 LSP 会话期间，`Server.logAt` 通过标准 `window/logMessage` 通知输出日志（映射 `MessageTypeError = 1`、`MessageTypeWarning = 2`、`MessageTypeInfo = 3`、`MessageTypeLog = 4` 与 LSP 3.18 的 `MessageTypeDebug = 5`），使 `vscode-languageclient@12.0.0` 的 `LogOutputChannel` 准确显示 `[error]`/`[warning]`/`[info]`/`[debug]` 级别，既无重复时间戳/级别前缀，也避免经 `stderr` 输出的 `INFO`/`WARN`/`DEBUG` 消息被客户端误标为 `[error]`。仅当启用 `--log-file`（`Options.LogToFile`）、尚未连接（`conn == nil`）或错误通知发送失败时才写入 `s.logger`（`main.go` 中的致命传输错误继续写入 `stderr`）。
 
@@ -95,10 +96,11 @@ AutoIt LSP (Go) 采用 **轻量级 VS Code 客户端 + 独立单二进制 Go 1.2
 - **AutoIt3 语法特性全覆盖**：
   - 嵌套 `#cs ... #ce` / `#comments-start ... #comments-end` 块注释，并直接产出注释折叠区间。
   - `_` 跨行续行符在词法阶段透明拼接为同一逻辑语句，同时保留每个 Token 在源码中的精确物理行列范围。
-  - `""` 与 `''` 双写引号转义、十六进制/科学计数法数字、大小写不敏感标识符（同步缓存 `Lower` 字段）、`#include` 后的 `<...>`/`"..."`/`'...'` 目标路径。
+  - `""` 与 `''` 双写引号转义、十六进制/科学计数法数字、按需大小写折叠（仅对标识符、变量、宏、编译指令与 `#include` 路径缓存 `Lower`，跳过字符串、数字与注释的无用小写化），并对产出切片实施有界预分配与裁剪（`shrinkSlice`）以压低常驻堆开销。
 
 ### 4.2 容错结构化解析器（`parser`）
 - **结构与符号提取**：单遍扫描逻辑语句，提取 `#include` / `#include-once`、`Func` / `Volatile Func`（含 `ByRef`/`Const`/默认值参数以及函数前方的 `;` 注释块与 `#FUNCTION#` 文档头）、变量声明（`Global`、`Local`、`Static`、`Dim`、`Const`、`Enum`、Map `$m[]` 与隐式赋值）、Map 键访问（`$m.key`、`$m["key"]`、`$m['key']`）、`#Region ... #EndRegion`、代码折叠块（`Func`、`If`、`For`、`While`、`Do`、`Switch`、`Select`、`With`、`#Region`、`#cs`）、`Opt("MustDeclareVars", ...)`、调用点以及非声明符号引用（`References`）。
+- **非打开文档压缩（`(*Document).Compact()`）**：当前在编辑器中打开的缓冲区保留完整词法/语法结构（`Lines`、`Tokens`、`Comments`、`FoldBlocks`、`Regions`、`SyntaxErrors`），而非打开状态的后台、已关闭及外部文档会被压缩，剥离仅打开编辑器所需的重型字段并克隆/驻留所有保留字符串，使原始源码缓冲区能够立即被 GC 回收。
 - **查询辅助能力**：
   - `TokenAt(line, char)`：基于有序 Token 数组的二分查找，兼容光标紧贴标识符末尾的常见编辑习惯。
   - `EnclosingFunction(line)`：二分查找定位当前光标所在函数作用域。
@@ -115,10 +117,11 @@ AutoIt LSP (Go) 采用 **轻量级 VS Code 客户端 + 独立单二进制 Go 1.2
   2. 工作区根目录 `.gitignore` 规则（支持 `!` 取反与目录锚定）。
   3. 用户配置的 `autoit.workspace.exclude` Glob 模式。
 - 扫描受 `autoit.workspace.maxFiles` 数量上限保护（默认 `2000`，设为 `0` 表示不限制，达到上限或上下文取消时立即停止遍历）。
+- **监听文件过滤与裁剪**：`workspace/didChangeWatchedFiles` 事件统一经由 `Workspace.IndexWatchedFile` 入口校验工作区根目录归属、`.au3` 扩展名、默认排除规则（`BackUp/`、`_old*.au3`、`dist/`、`build/`、`.git/`、`node_modules/`）、`.gitignore`、`autoit.workspace.exclude` 及 `autoit.workspace.maxFiles`；删除目录时通过前缀裁剪（`RemoveURI` + `IncludeGraph.RemoveByPrefix`）批量清理其下非打开子 URI；配置变更时 `UpdateConfig` 自动裁剪已移除根目录或命中新排除规则的非打开文档。
 
-### 5.2 内存覆盖层与 O(1) 倒排索引
-- **打开文档优先（Overlay）**：编辑器中打开的文档保存在 `openDocs` 中，每次 `didOpen`/`didChange` 立即增量解析并覆盖同名磁盘索引，后台扫描不会覆盖已打开的未保存缓冲区；关闭文件后若位于工作区内且磁盘文件存在，则自动恢复磁盘版本索引。
-- **倒排索引表**：维护 `funcIndex`（函数名 → 文档 → 声明）、`varIndex`（变量名 → 文档 → 声明）和 `refIndex`（符号名 → 文档 → 非声明引用）三张哈希表，所有符号查询与引用汇总均为 O(1) 键定位；磁盘 I/O 与解析均在持锁之外执行，避免读写竞争阻塞请求。
+### 5.2 内存覆盖层、压缩存储与 O(1) 倒排索引
+- **打开文档优先（Overlay）**：编辑器中打开的文档保存在 `openDocs` 中，每次 `didOpen`/`didChange` 立即增量解析（`ApplyContentChanges` 对大幅缩短的前后缀删除自动解除大字符串引用）并覆盖同名磁盘索引，后台扫描不会覆盖已打开的未保存缓冲区；关闭文件后若位于工作区内、通过排除规则与 `maxFiles` 校验且磁盘文件存在，则自动恢复为压缩态磁盘索引条目。
+- **压缩倒排索引表**：维护 `funcIndex`（函数名 → 文档 → 声明）、`varIndex`（变量名 → 文档 → 声明）和 `refIndex`（符号名 → 文档 → 非声明引用）三张哈希表，所有外层 Map 键均经 `strings.Clone` 克隆以防旧源码缓冲区被钉住，所有符号查询与引用汇总均为 O(1) 键定位。非打开文档经 `(*parser.Document).Compact()` 压缩并在写入 `refIndex` 后清空重复的 `doc.References`，通用补全通过 `AllFunctions()` 直接读取 `funcIndex`。磁盘 I/O 与解析在持锁之外执行，并由 `graphOpMu` 串行化 `IncludeGraph` 更新与 `RemoveURI`。
 
 ### 5.3 双向 `#include` 依赖图与路径解析
 - **`IncludeGraph`**：线程安全地维护 `imports`（正向边）和 `importedBy`（反向边），保证双向边严格一致，所有图遍历均为防环 BFS：
@@ -129,12 +132,12 @@ AutoIt LSP (Go) 采用 **轻量级 VS Code 客户端 + 独立单二进制 Go 1.2
   - 绝对路径直接校验。
   - `#include <...>`（库形式）：先查 `IncludeDirs`（Windows 注册表自动探测的标准 `Include` 目录 → `HKCU` 用户 Include → `autoit.includePaths`），未命中再查当前文件同目录。
   - `#include "..."` / `'...'`（相对形式）：优先查当前文件同目录，未命中再回退到 `IncludeDirs`。
-- **外部头文件懒加载**：在打开、保存及符号查询时按需沿 `#include` 链（服务端调用深度 4；`Workspace` 默认 8、上限 16）自动解析并索引标准库或工作区外的 UDF 文件，无需全盘扫描整个 AutoIt3 安装目录。
+- **有界外部头文件懒加载**：在打开、保存及符号查询时按需沿 `#include` 链（服务端调用深度 4；`Workspace` 默认 8、上限 16）解析并索引工作区外头文件，搭配并发单飞去重（single-flight）、持续未解析 `#include` 的 5 秒重试冷却（文件系统变更时立即失效）、外部文件局部变量/引用过滤，以及有界 LRU 淘汰缓存（上限 `128` 份非打开外部文档，保护当前已打开文档的包含闭包），确保长时运行内存有界。
 - **无子进程 Windows 注册表读取**（`registry_windows.go`）：服务端在 Windows 上通过 `golang.org/x/sys/windows/registry` 直接调用 Win32 API 探测 `InstallDir`、`AU3Check.exe`、`Include` 与 `HKCU` 用户 Include 目录，单次缓存、零子进程开销。
 
 ### 5.4 本机 AutoIt3 标准库索引器（`StdlibIndex` / `stdlib.go`）
 - **后台非阻塞扫描**：基于 `autoit.aiPath`（及 Windows 注册表/默认目录回退）解析标准库目录 `AutoIt3\Include\`，在收到 `initialized` 通知及 `aiPath` / 标准库目录变更时通过有界并发池（`min(runtime.NumCPU(), 4)`）异步扫描其中的 `.au3` 头文件；与用户工作区的 `docs`、全局符号搜索及重命名完全隔离。
-- **官方公开符号提取与规范头文件消歧**：提取所有公开的 `Global Const` / `Global Enum` 常量和 UDF / WinAPIEx `Func` 声明（自动跳过内部 `__*` / `$__*` 符号），记录精确名称、规范头文件、真实文件 URI、声明 `SelectionRange` 及签名/文档注释。同名符号按确定性规则优先归属规范公共头文件（例如 `GUIConstantsEx.au3` 优于已弃用的 `GUIConstants.au3`，具体 `*Constants.au3` 优于总包 `Constants.au3`，UDF 优先归属词干匹配的库头文件）。
+- **官方公开符号提取与规范头文件消歧**：提取所有公开的 `Global Const` / `Global Enum` 常量和 UDF / WinAPIEx `Func` 声明（自动跳过内部 `__*` / `$__*` 符号），对所有提取出的字符串调用 `strings.Clone` 以立即释放扫描过的原始标准库文件缓冲，记录精确名称、规范头文件、真实文件 URI、声明 `SelectionRange` 及签名/文档注释。同名符号按确定性规则优先归属规范公共头文件（例如 `GUIConstantsEx.au3` 优于已弃用的 `GUIConstants.au3`，具体 `*Constants.au3` 优于总包 `Constants.au3`，UDF 优先归属词干匹配的库头文件）。
 - **并发安全查询接口**：在 `Workspace` 上暴露 `StdlibFunction`、`StdlibConstant`、`AllStdlibFunctions`、`AllStdlibConstants`、`ResolveStdlibHeader`、`ScanStdlib` 与 `EnsureStdlibIndexed`，供补全、悬停、参数签名、转到定义与快速修复统一调用。
 
 ---
@@ -151,9 +154,9 @@ AutoIt LSP (Go) 采用 **轻量级 VS Code 客户端 + 独立单二进制 Go 1.2
   - 自动识别函数局部变量（仅在当前函数内查找与重命名，不影响同名全局变量或其他函数）。
   - 处理全局变量时，会自动排除其他函数中被显式 `Local`/参数遮蔽（shadow）的同名局部变量。
   - 重命名自动拦截 AutoIt3 关键字、内置函数/UDF、内置常量、宏、编译指令、`#include` 路径及 `autoit-builtin:` 只读虚拟文档，并为变量名自动校验/补全 `$` 前缀。
-- **Hover / Signature Help / Completion**：
-  - 补全触发字符：`.`、`$`、`#`、`@`，按上下文分流为 Map 键补全（`$map.`）、编译指令（`#`）、宏（`@`）、变量与官方常量（`$`）、字符串内 `Send()` 按键名（`{...`）以及通用函数/关键字补全；补全、悬停与参数签名均融合本机 `StdlibIndex` 与内置 `builtins`（大小写不敏感去重）。
-  - 补全官方 UDF 或官方全局常量且开启 `autoit.completion.autoInsertInclude` 时，先同时检查当前文件直接引入以及正向 `IncludeGraph` 传递引入的头文件以避免重复；若尚未包含，则通过 `AdditionalTextEdits` 智能插入 `#include <...>`——已有 `#include` / `#include-once` 时追加在其末尾，否则自动跳过顶部 `;` / `#cs..#ce` 文件头注释、顶部 `#Region` 包装指令块、`#AutoIt3Wrapper_*`、`#RequireAdmin`、`#NoTrayIcon` 与 `#pragma` 指令，落点在文件前导区块之后。
+- **Hover / Signature Help / Completion（`completionItem/resolve`）**：
+  - 补全触发字符：`.`、`$`、`#`、`@`，按上下文分流为 Map 键补全（`$map.`）、编译指令（`#`）、宏（`@`）、变量与官方常量（`$`）、字符串内 `Send()` 按键名（`{...`）以及通用函数/关键字补全（直接读取 `Workspace.AllFunctions()` 而无需全量扫描工作区符号）；补全、悬停与参数签名均融合本机 `StdlibIndex` 与内置 `builtins`（大小写不敏感去重），并启用 `completionItem/resolve`（`ResolveProvider: true`）延迟加载标准库与内置条目的重型 Markdown 文档，保持补全响应轻量。
+  - 补全官方 UDF 或官方全局常量且开启 `autoit.completion.autoInsertInclude` 时，单次请求仅计算一次文件前导插入位置（`computeIncludeInsertAnchor` / `includeEditBuilder`），并同时检查当前文件直接引入以及正向 `IncludeGraph` 传递引入的头文件以避免重复；若尚未包含，则通过 `AdditionalTextEdits` 智能插入 `#include <...>`——已有 `#include` / `#include-once` 时追加在其末尾，否则自动跳过顶部 `;` / `#cs..#ce` 文件头注释、顶部 `#Region` 包装指令块、`#AutoIt3Wrapper_*`、`#RequireAdmin`、`#NoTrayIcon` 与 `#pragma` 指令，落点在文件前导区块之后。
   - 悬停展示用户函数注释头、变量声明位置（同样遵循 `autoit.definition.fallbackToWorkspace` 回退策略）、Map 已观测键列表，或本机标准库 / 内置文档与所需头文件。
 - **Code Action / Quick Fix（`textDocument/codeAction`，`handlers_actions.go`）**：
   - 声明支持 `codeActionProvider`（`codeActionKinds: ["quickfix"]`）。
@@ -183,18 +186,18 @@ AutoIt LSP (Go) 采用 **轻量级 VS Code 客户端 + 独立单二进制 Go 1.2
 
 1. **防抖与并发节流**：
    - 编辑（`didChange`）时按 `autoit.diagnostics.debounceMs`（默认 `400ms`）防抖调度；打开、保存、配置变更和反向依赖更新时立即触发。
-   - 每个文档维护单调递增的诊断世代号（`diagGen`）和 `Runner` 级 single-flight 取消句柄：同一文档有新编辑时立即取消旧的 `AU3Check` 子进程，防止过期结果回写。
-   - 全局通过信号量限制并发运行的 `AU3Check.exe` 进程数（`autoit.diagnostics.maxConcurrent`，默认 `2`，上限 `8`），单次执行默认 15 秒超时，并在 Windows 上以 `CREATE_NO_WINDOW` 隐藏控制台窗口防闪烁。
+   - 维护服务端级单调递增诊断世代号（`nextDiagGen` → `diagGen`，在文件关闭、文件/目录删除、全清与退出时干净移除条目）以及 `Runner` 级 single-flight 取消句柄：同一文档有新编辑时立即取消旧的 `AU3Check` 子进程，防止过期结果回写。
+   - 全局通过信号量限制并发运行的 `AU3Check.exe` 进程数（`autoit.diagnostics.maxConcurrent`，默认 `2`，上限 `8`），单次执行默认 15 秒超时，stdout+stderr 捕获上限为 `8 MiB` 并设置 `3s` 的 `cmd.WaitDelay`（防止失控输出或残留子进程管道阻塞清理），且在 Windows 上以 `CREATE_NO_WINDOW` 隐藏控制台窗口防闪烁。
 2. **未保存内容的临时文件检查**：
    - 开启 `autoit.diagnostics.onType` 时，在编辑输入后按防抖延迟执行诊断：Windows 上对未保存或无标题文档将内存内容写入独立临时目录的 `.au3` 副本，并自动将原文件所在目录作为首个 `-I` 参数传入 `AU3Check.exe`，确保相对 `#include "..."` 正常解析，随后将诊断路径精准映射回原文件路径并在结束后清理临时目录；若 `AU3Check.exe` 不可用（或非 Windows 环境），同样按该开关控制是否实时更新内置解析器的语法诊断。
 3. **脚本指令支持与参数安全白名单**：
    - 检测 `#AutoIt3Wrapper_Run_AU3Check=n`（及 `no`/`0`/`false`）时跳过该文件检查，并忽略 `BackUp/` 目录与 `_old*.au3` 备份文件。
    - 自动解析 `#AutoIt3Wrapper_AU3Check_Parameters`，仅允许白名单参数（`-q`、`-d`、`-w`、`-w-`、`-v`、`-U`、`-I`），直接通过 `exec.CommandContext` 启动可执行文件而不经由 Shell，杜绝命令注入。
-4. **AST Token 范围扩展**：
-   - `AU3Check.exe` 原始输出仅提供单点 `(行, 列)` 坐标。服务端结合已解析的 AST（含被 `#include` 文件的缓存 AST），将单点自动扩展为完整 Token 范围（当指向函数调用的 `(` 且消息匹配函数名时进一步回溯到函数标识符本身），使编辑器波浪线精准覆盖整个符号。
+4. **AST Token 范围扩展与防子串钉住解析**：
+   - `AU3Check.exe` 原始输出仅提供单点 `(行, 列)` 坐标。服务端结合已解析的 AST（对于已压缩或未索引的出错 `#include` 文件，则按需临时读取并词法扫描上限 `4 MiB` 的单个文件，计算后立即释放而不常驻内存），将单点自动扩展为完整 Token 范围（当指向函数调用的 `(` 且消息匹配函数名时进一步回溯到函数标识符本身），同时在 `ParseOutput` 与 `OwnerTracker` 中克隆解析出的路径和消息字符串，避免整段 `AU3Check` 输出缓冲区被钉住。
 5. **多所有权诊断追踪器（`OwnerTracker`）与反向联检**：
    - AutoIt3 检查主脚本 `main.au3` 时，可能同时报告其 `#include` 的头文件 `lib.au3` 中的错误。`OwnerTracker` 按 `(owner -> file -> diagnostics)` 双向记录归属关系并合并去重：关闭或修复 `main.au3` 时仅清理其自身产生的诊断，绝不会误删另一个已打开脚本对 `lib.au3` 持有的诊断，也不会在问题修复后遗留幽灵红线。
-   - 当某个被引用文件保存或外部变更时，服务端自动沿 `IncludeGraph.ReverseClosure` 触发所有受影响的已打开主脚本重新检查。
+   - 当某个被引用文件保存或外部变更时，服务端自动沿 `IncludeGraph.ReverseClosure` 触发所有受影响的已打开主脚本重新检查（内置 2 秒 `recentSaves` 回声过滤，避免紧随 `textDocument/didSave` 之后的监听变更触发重复反向重检）。
 6. **编码解码与优雅降级**：
    - Windows 上自动探测 UTF-8 / BOM，若为本地 ANSI 编码则通过 `kernel32.dll` 的 `GetACP` + `MultiByteToWideChar` 原生转换（或按 `autoit.outputCodePage` 指定代码页转换）。
    - 在非 Windows 环境或未找到 `AU3Check.exe` 时，自动降级为内置词法/语法解析器的结构语法错误提示（source 为 `autoit-lsp`），不会报错刷屏。

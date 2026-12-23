@@ -2,8 +2,10 @@ package parser
 
 import (
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/MIKU-N/AutoIt-LSP-Go/server/internal/lexer"
 )
@@ -514,4 +516,115 @@ func TestParse_FaultToleranceOnMalformedCode(t *testing.T) {
 	if !ok || callee != "MyCall" || param != 1 {
 		t.Errorf("CallContextAt(5, 29) on half-typed call = (%q, %d, %v), want (MyCall, 1, true)", callee, param, ok)
 	}
+}
+
+func stringPinsSource(s, src string) bool {
+	if len(s) == 0 || len(src) == 0 {
+		return false
+	}
+	p := uintptr(unsafe.Pointer(unsafe.StringData(s)))
+	start := uintptr(unsafe.Pointer(unsafe.StringData(src)))
+	return p >= start && p < start+uintptr(len(src))
+}
+
+func TestDocument_CompactStripsHeavyFieldsAndUnpinsSource(t *testing.T) {
+	pad := strings.Repeat("; padding comment line\n", 2048)
+	src := strings.Join([]string{
+		`#include-once`,
+		`#include <array.au3>`,
+		`#AutoIt3Wrapper_AU3Check_Parameters=-q -d`,
+		`#Region Section`,
+		`Global Const $g_cfg = 1`,
+		`Global $m[]`,
+		`$m.key = 1`,
+		`; single line doc`,
+		`Func my_func($param = "def")`,
+		`    Local $v = $g_cfg`,
+		`    my_other($v)`,
+		`EndFunc`,
+		`#EndRegion`,
+		pad,
+	}, "\n")
+
+	doc := Parse("file:///compact.au3", src)
+	if doc.Lines == nil || len(doc.Tokens) == 0 || len(doc.Comments) == 0 || len(doc.Calls) == 0 {
+		t.Fatalf("expected full uncompacted document before Compact()")
+	}
+
+	doc.Compact()
+
+	// Heavy open-editor-only fields must be cleared.
+	if doc.Lines != nil {
+		t.Errorf("expected doc.Lines == nil after Compact()")
+	}
+	if doc.Tokens != nil {
+		t.Errorf("expected doc.Tokens == nil after Compact()")
+	}
+	if doc.Comments != nil {
+		t.Errorf("expected doc.Comments == nil after Compact()")
+	}
+	if doc.Calls != nil {
+		t.Errorf("expected doc.Calls == nil after Compact()")
+	}
+	if doc.FoldBlocks != nil {
+		t.Errorf("expected doc.FoldBlocks == nil after Compact()")
+	}
+	if doc.Regions != nil {
+		t.Errorf("expected doc.Regions == nil after Compact()")
+	}
+	if doc.SyntaxErrors != nil {
+		t.Errorf("expected doc.SyntaxErrors == nil after Compact()")
+	}
+
+	// Structural fields must remain intact and must not pin src's backing array.
+	if !doc.HasIncludeOnce || len(doc.Includes) != 1 || len(doc.Functions) != 1 || len(doc.Variables) < 3 || len(doc.MapAccesses) != 1 || len(doc.References) == 0 || len(doc.AU3CheckParams) != 2 {
+		t.Fatalf("structural fields lost after Compact(): inc=%d fn=%d var=%d map=%d ref=%d params=%v",
+			len(doc.Includes), len(doc.Functions), len(doc.Variables), len(doc.MapAccesses), len(doc.References), doc.AU3CheckParams)
+	}
+
+	check := func(label, s string) {
+		t.Helper()
+		if stringPinsSource(s, src) {
+			t.Errorf("%s (%q) still pins original source buffer after Compact()", label, s)
+		}
+	}
+
+	for _, inc := range doc.Includes {
+		check("Include.Path", inc.Path)
+		check("Include.RawPath", inc.RawPath)
+	}
+	for _, fn := range doc.Functions {
+		check("Func.Name", fn.Name)
+		check("Func.LowerName", fn.LowerName)
+		check("Func.DocComment", fn.DocComment)
+		for _, p := range fn.Params {
+			check("Param.Name", p.Name)
+			check("Param.LowerName", p.LowerName)
+			check("Param.DefaultText", p.DefaultText)
+		}
+	}
+	for _, v := range doc.Variables {
+		check("Var.Name", v.Name)
+		check("Var.LowerName", v.LowerName)
+		check("Var.FuncName", v.FuncName)
+		for _, kw := range v.Keywords {
+			check("Var.Keyword", kw)
+		}
+	}
+	for _, ma := range doc.MapAccesses {
+		check("Map.MapName", ma.MapName)
+		check("Map.LowerMapName", ma.LowerMapName)
+		check("Map.Key", ma.Key)
+		check("Map.LowerKey", ma.LowerKey)
+		check("Map.FuncName", ma.FuncName)
+	}
+	for _, r := range doc.References {
+		check("Ref.Name", r.Name)
+		check("Ref.LowerName", r.LowerName)
+		check("Ref.FuncName", r.FuncName)
+	}
+	for _, param := range doc.AU3CheckParams {
+		check("AU3CheckParam", param)
+	}
+	runtime.KeepAlive(src)
 }

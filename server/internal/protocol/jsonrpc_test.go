@@ -9,6 +9,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -408,6 +409,206 @@ func TestConnUnknownNotificationProducesNoResponse(t *testing.T) {
 	if _, err := ReadFrame(clientReader); !errors.Is(err, io.EOF) {
 		t.Errorf("expected EOF after single ping response (no extra notification replies), got err=%v", err)
 	}
+	if err := <-serveDone; err != nil {
+		t.Errorf("Serve: %v", err)
+	}
+}
+
+type trackingMarshaler struct {
+	marshaled *atomic.Bool
+}
+
+func (m trackingMarshaler) MarshalJSON() ([]byte, error) {
+	m.marshaled.Store(true)
+	return []byte(`{"heavy":"payload"}`), nil
+}
+
+func TestConnCancelledRequestSkipsMarshaling(t *testing.T) {
+	clientToServerR, clientToServerW := io.Pipe()
+	serverToClientR, serverToClientW := io.Pipe()
+
+	var marshaled atomic.Bool
+	started := make(chan struct{})
+
+	handler := HandlerFunc(func(ctx context.Context, req *RequestMessage) (any, error) {
+		close(started)
+		// Wait until cancelled, then deliberately return a non-nil result with nil error
+		// (simulating a handler that did not check ctx before returning).
+		<-ctx.Done()
+		return trackingMarshaler{marshaled: &marshaled}, nil
+	})
+
+	conn := NewConn(clientToServerR, serverToClientW, handler)
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- conn.Serve(t.Context())
+		_ = serverToClientW.Close()
+	}()
+
+	writeMsg := func(v any) {
+		t.Helper()
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("Marshal: %v", err)
+		}
+		if err := WriteFrame(clientToServerW, b); err != nil {
+			t.Fatalf("WriteFrame: %v", err)
+		}
+	}
+
+	writeMsg(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "textDocument/completion"})
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for handler start")
+	}
+
+	writeMsg(map[string]any{
+		"jsonrpc": "2.0",
+		"method":  "$/cancelRequest",
+		"params":  map[string]any{"id": 1},
+	})
+
+	clientReader := bufio.NewReader(serverToClientR)
+	frame, err := ReadFrame(clientReader)
+	if err != nil {
+		t.Fatalf("ReadFrame: %v", err)
+	}
+	var resp Message
+	if err := json.Unmarshal(frame, &resp); err != nil {
+		t.Fatalf("Unmarshal resp: %v", err)
+	}
+	if resp.Error == nil || resp.Error.Code != CodeRequestCancelled {
+		t.Fatalf("expected CodeRequestCancelled (%d), got %+v", CodeRequestCancelled, resp)
+	}
+	if marshaled.Load() {
+		t.Fatal("expected cancelled response result NOT to be marshaled")
+	}
+
+	_ = clientToServerW.Close()
+	if err := <-serveDone; err != nil {
+		t.Errorf("Serve: %v", err)
+	}
+}
+
+func TestConnConcurrencyBoundAndQueuedCancellation(t *testing.T) {
+	clientToServerR, clientToServerW := io.Pipe()
+	serverToClientR, serverToClientW := io.Pipe()
+
+	var (
+		active    atomic.Int32
+		maxActive atomic.Int32
+		entered3  atomic.Bool
+	)
+	slotFilled := make(chan struct{}, 2)
+	release := make(chan struct{})
+
+	handler := HandlerFunc(func(ctx context.Context, req *RequestMessage) (any, error) {
+		if CanonicalID(req.ID) == "3" {
+			entered3.Store(true)
+		}
+		cur := active.Add(1)
+		for {
+			prev := maxActive.Load()
+			if cur <= prev || maxActive.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		defer active.Add(-1)
+
+		slotFilled <- struct{}{}
+		select {
+		case <-release:
+			return "ok", nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+
+	conn := NewConn(clientToServerR, serverToClientW, handler)
+	if cap(conn.reqSem) != defaultMaxConcurrentRequests {
+		t.Fatalf("expected default reqSem capacity %d, got %d", defaultMaxConcurrentRequests, cap(conn.reqSem))
+	}
+	// Narrow semaphore to 2 slots to deterministically verify queueing and cancellation.
+	conn.reqSem = make(chan struct{}, 2)
+
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- conn.Serve(t.Context())
+		_ = serverToClientW.Close()
+	}()
+
+	writeMsg := func(v any) {
+		t.Helper()
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("Marshal: %v", err)
+		}
+		if err := WriteFrame(clientToServerW, b); err != nil {
+			t.Fatalf("WriteFrame: %v", err)
+		}
+	}
+
+	// Fill both concurrency slots.
+	writeMsg(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "slow"})
+	writeMsg(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "slow"})
+	for range 2 {
+		select {
+		case <-slotFilled:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for semaphore slots to fill")
+		}
+	}
+
+	// Enqueue a 3rd request, then cancel it while slots 1 & 2 are still busy.
+	writeMsg(map[string]any{"jsonrpc": "2.0", "id": 3, "method": "slow"})
+	writeMsg(map[string]any{
+		"jsonrpc": "2.0",
+		"method":  "$/cancelRequest",
+		"params":  map[string]any{"id": 3},
+	})
+
+	clientReader := bufio.NewReader(serverToClientR)
+	frame, err := ReadFrame(clientReader)
+	if err != nil {
+		t.Fatalf("ReadFrame(cancelled queued req): %v", err)
+	}
+	var resp3 Message
+	if err := json.Unmarshal(frame, &resp3); err != nil {
+		t.Fatalf("Unmarshal resp3: %v", err)
+	}
+	if CanonicalID(resp3.ID) != "3" || resp3.Error == nil || resp3.Error.Code != CodeRequestCancelled {
+		t.Fatalf("expected queued request 3 to be cancelled immediately, got %+v", resp3)
+	}
+	if entered3.Load() {
+		t.Fatal("queued request 3 must not enter handler while semaphore is full")
+	}
+
+	// Release slots 1 & 2 and verify both finish cleanly.
+	close(release)
+	gotIDs := make(map[string]bool)
+	for range 2 {
+		frame, err := ReadFrame(clientReader)
+		if err != nil {
+			t.Fatalf("ReadFrame(completed): %v", err)
+		}
+		var resp Message
+		if err := json.Unmarshal(frame, &resp); err != nil {
+			t.Fatalf("Unmarshal resp: %v", err)
+		}
+		if resp.Error != nil {
+			t.Fatalf("unexpected error for %s: %+v", CanonicalID(resp.ID), resp.Error)
+		}
+		gotIDs[CanonicalID(resp.ID)] = true
+	}
+	if !gotIDs["1"] || !gotIDs["2"] {
+		t.Fatalf("expected responses for ids 1 and 2, got %+v", gotIDs)
+	}
+	if got := maxActive.Load(); got > 2 {
+		t.Fatalf("max concurrent handlers = %d, want <= 2", got)
+	}
+
+	_ = clientToServerW.Close()
 	if err := <-serveDone; err != nil {
 		t.Errorf("Serve: %v", err)
 	}

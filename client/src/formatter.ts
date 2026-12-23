@@ -5,9 +5,10 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { isExistingFile } from './config';
 import type { ResolvedAutoItConfig } from './config';
-import { decodeProcessOutput } from './processRunner';
+import { decodeProcessOutput, terminateProcessTree } from './processRunner';
 
 const TIDY_TIMEOUT_MS = 15_000;
+const MAX_TIDY_OUTPUT_BYTES = 1024 * 1024;
 
 export function canEnableTidyFormatter(config: ResolvedAutoItConfig): boolean {
   if (process.platform !== 'win32') {
@@ -48,7 +49,10 @@ function runTidyOnTempFile(
 
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
     let settled = false;
+    let stopping = false;
     let timeoutHandle: NodeJS.Timeout | undefined;
     let cancelSubscription: vscode.Disposable | undefined;
 
@@ -61,7 +65,7 @@ function runTidyOnTempFile(
       cancelSubscription = undefined;
     };
 
-    const fail = (err: Error): void => {
+    const finishError = (err: Error): void => {
       if (settled) {
         return;
       }
@@ -70,8 +74,30 @@ function runTidyOnTempFile(
       reject(err);
     };
 
+    const fail = (err: Error): void => {
+      if (settled || stopping) {
+        return;
+      }
+      finishError(err);
+    };
+
+    const abortAndFail = (err: Error): void => {
+      if (settled || stopping) {
+        return;
+      }
+      stopping = true;
+      cleanup();
+      if (!child.killed) {
+        void terminateProcessTree(child).finally(() => {
+          finishError(err);
+        });
+      } else {
+        finishError(err);
+      }
+    };
+
     const succeed = (): void => {
-      if (settled) {
+      if (settled || stopping) {
         return;
       }
       settled = true;
@@ -80,32 +106,28 @@ function runTidyOnTempFile(
     };
 
     cancelSubscription = token.onCancellationRequested(() => {
-      if (!child.killed) {
-        try {
-          child.kill();
-        } catch {
-          // Ignore kill errors when already exited.
-        }
-      }
-      fail(new Error('Formatting cancelled.'));
+      abortAndFail(new Error('Formatting cancelled.'));
     });
 
     timeoutHandle = setTimeout(() => {
-      if (!child.killed) {
-        try {
-          child.kill();
-        } catch {
-          // Ignore kill errors when already exited.
-        }
-      }
-      fail(new Error(vscode.l10n.t('AutoIt Tidy timed out after {0}ms.', TIDY_TIMEOUT_MS)));
+      abortAndFail(new Error(vscode.l10n.t('AutoIt Tidy timed out after {0}ms.', TIDY_TIMEOUT_MS)));
     }, TIDY_TIMEOUT_MS);
 
     child.stdout?.on('data', (chunk: Buffer) => {
-      stdoutChunks.push(chunk);
+      if (stdoutBytes < MAX_TIDY_OUTPUT_BYTES) {
+        const remaining = MAX_TIDY_OUTPUT_BYTES - stdoutBytes;
+        const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+        stdoutChunks.push(slice);
+        stdoutBytes += slice.length;
+      }
     });
     child.stderr?.on('data', (chunk: Buffer) => {
-      stderrChunks.push(chunk);
+      if (stderrBytes < MAX_TIDY_OUTPUT_BYTES) {
+        const remaining = MAX_TIDY_OUTPUT_BYTES - stderrBytes;
+        const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+        stderrChunks.push(slice);
+        stderrBytes += slice.length;
+      }
     });
 
     child.on('error', err => {

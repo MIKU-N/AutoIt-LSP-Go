@@ -21,7 +21,7 @@
 2. 在 VS Code 中按 `Ctrl+Shift+X` 打开扩展面板 → 点击右上角 `...` → **从 VSIX 安装...**，选择下载的文件；或直接用命令行安装：
 
    ```bash
-   code --install-extension autoit-lsp-go-0.2.2.vsix
+   code --install-extension autoit-lsp-go-0.2.3.vsix
    ```
 
 3. 打开任意 `.au3` 文件即可自动按需启动，无需手动开启。

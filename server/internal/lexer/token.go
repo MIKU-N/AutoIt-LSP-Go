@@ -2,6 +2,7 @@ package lexer
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -189,8 +190,9 @@ func NewLineIndex(source string) *LineIndex {
 		bomLen = len(utf8BOM)
 	}
 
-	// Pre-allocate roughly based on average line length.
-	estLines := len(source)/32 + 1
+	// Cap initial pre-allocation to avoid large wasted backing arrays on files
+	// with huge single-line strings or binary hex blobs; trim excess after scan.
+	estLines := min(len(source)/40+8, 1024)
 	starts := make([]int, 0, estLines)
 	ends := make([]int, 0, estLines)
 
@@ -224,9 +226,24 @@ func NewLineIndex(source string) *LineIndex {
 	return &LineIndex{
 		source:     source,
 		bomLen:     bomLen,
-		lineStarts: starts,
-		lineEnds:   ends,
+		lineStarts: shrinkSlice(starts),
+		lineEnds:   shrinkSlice(ends),
 	}
+}
+
+// shrinkSlice returns nil for empty slices, clips slices whose capacity is close
+// to their length, and copies significantly over-allocated slices into an exact-sized
+// backing array so oversized transient buffers can be GC'd promptly.
+func shrinkSlice[S ~[]E, E any](s S) S {
+	if len(s) == 0 {
+		return nil
+	}
+	if cap(s) <= len(s)+len(s)/4+8 {
+		return slices.Clip(s)
+	}
+	out := make(S, len(s))
+	copy(out, s)
+	return out
 }
 
 // Source returns the original source string indexed by this LineIndex.

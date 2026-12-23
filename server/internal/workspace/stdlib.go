@@ -431,13 +431,14 @@ func extractStdlibFileSymbols(doc *parser.Document, header string) (funcs []Stdl
 	}
 
 	// Build line -> inline trailing comment lookup for constants.
+	// Clone extracted comment strings so the raw stdlib file buffer can be GC'd.
 	inlineCommentByLine := make(map[int]string, len(doc.Comments))
 	for _, c := range doc.Comments {
 		if rest, ok := strings.CutPrefix(c.Text, ";"); c.Range.Start.Line == c.Range.End.Line && ok {
 			if _, exists := inlineCommentByLine[c.Range.Start.Line]; !exists {
 				txt := strings.TrimSpace(rest)
 				if txt != "" {
-					inlineCommentByLine[c.Range.Start.Line] = txt
+					inlineCommentByLine[c.Range.Start.Line] = strings.Clone(txt)
 				}
 			}
 		}
@@ -458,11 +459,20 @@ func extractStdlibFileSymbols(doc *parser.Document, header string) (funcs []Stdl
 		seenFunc[fn.LowerName] = struct{}{}
 
 		sig := formatStdlibFuncSignature(fn)
-		paramsCopy := slices.Clone(fn.Params)
+		var paramsCopy []parser.ParamDecl
+		if len(fn.Params) > 0 {
+			paramsCopy = make([]parser.ParamDecl, len(fn.Params))
+			for i, p := range fn.Params {
+				p.Name = strings.Clone(p.Name)
+				p.LowerName = strings.Clone(p.LowerName)
+				p.DefaultText = strings.Clone(p.DefaultText)
+				paramsCopy[i] = p
+			}
+		}
 
 		funcs = append(funcs, StdlibSymbol{
-			Name:           fn.Name,
-			LowerName:      fn.LowerName,
+			Name:           strings.Clone(fn.Name),
+			LowerName:      strings.Clone(fn.LowerName),
 			Kind:           StdlibKindFunction,
 			Header:         header,
 			URI:            doc.URI,
@@ -470,7 +480,7 @@ func extractStdlibFileSymbols(doc *parser.Document, header string) (funcs []Stdl
 			SelectionRange: fn.SelectionRange,
 			Signature:      sig,
 			Detail:         sig,
-			DocComment:     fn.DocComment,
+			DocComment:     strings.Clone(fn.DocComment),
 			Params:         paramsCopy,
 		})
 	}
@@ -524,8 +534,8 @@ func extractStdlibFileSymbols(doc *parser.Document, header string) (funcs []Stdl
 		docComment := inlineCommentByLine[v.SelectionRange.Start.Line]
 
 		consts = append(consts, StdlibSymbol{
-			Name:           v.Name,
-			LowerName:      v.LowerName,
+			Name:           strings.Clone(v.Name),
+			LowerName:      strings.Clone(v.LowerName),
 			Kind:           StdlibKindConstant,
 			Header:         header,
 			URI:            doc.URI,
@@ -595,7 +605,7 @@ func extractConstValueExpr(src string, v parser.VarDecl) string {
 	if len(val) > 120 {
 		val = val[:117] + "..."
 	}
-	return val
+	return strings.Clone(val)
 }
 
 // isBetterStdlibCandidate determines deterministically whether candidate should replace

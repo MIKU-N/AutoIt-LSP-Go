@@ -1659,3 +1659,215 @@ func TestWindowLogMessageAndStderrSuppression(t *testing.T) {
 		}
 	})
 }
+
+func TestDiagGenCleanupAndDirectoryDeletion(t *testing.T) {
+	dir := t.TempDir()
+	fileA := filepath.Join(dir, "a.au3")
+	srcA := "Local $x = 1\n"
+	uriA := writeTestFile(t, fileA, srcA)
+	ckA := workspace.CanonicalURI(uriA)
+
+	h := newTestHarness(t, Options{
+		ExecFunc: func(_ context.Context, _ string, _ []string, _ string) ([]byte, error) {
+			return nil, nil
+		},
+	})
+	h.initialize(dir, map[string]any{
+		"checkPath":         "mock-au3check",
+		"enableDiagnostics": true,
+		"diagnostics":       map[string]any{"onType": true, "debounceMs": 20},
+		"workspace":         map[string]any{"enableBackgroundIndex": false},
+	})
+
+	// 1. didOpen populates diagGen with gen1 > 0.
+	h.didOpen(uriA, 1, srcA)
+	_ = h.waitDiagnostics(uriA, 3*time.Second, nil)
+
+	h.srv.diagMu.Lock()
+	gen1 := h.srv.diagGen[ckA]
+	h.srv.diagMu.Unlock()
+	if gen1 == 0 {
+		t.Fatalf("expected non-zero diagGen after didOpen")
+	}
+
+	// 2. didClose deletes diagGen and recentSaves entries so closed URIs never accumulate.
+	h.didSave(uriA, &srcA)
+	_ = h.waitDiagnostics(uriA, 3*time.Second, nil)
+	h.didClose(uriA)
+	// Synchronize through read loop via a harmless request.
+	var syms []protocol.SymbolInformation
+	h.callOK("workspace/symbol", protocol.WorkspaceSymbolParams{Query: "nope"}, &syms)
+
+	h.srv.diagMu.Lock()
+	diagGenLen := len(h.srv.diagGen)
+	recentLen := len(h.srv.recentSaves)
+	h.srv.diagMu.Unlock()
+	if diagGenLen != 0 || recentLen != 0 {
+		t.Fatalf("expected empty diagGen and recentSaves after didClose, got diagGen=%d recentSaves=%d", diagGenLen, recentLen)
+	}
+
+	// 3. Re-opening the same URI assigns a strictly higher monotonic generation (no collision with gen1).
+	h.didOpen(uriA, 2, srcA)
+	_ = h.waitDiagnostics(uriA, 3*time.Second, nil)
+
+	h.srv.diagMu.Lock()
+	gen2 := h.srv.diagGen[ckA]
+	h.srv.diagMu.Unlock()
+	if gen2 <= gen1 {
+		t.Fatalf("expected monotonic diagGen on reopen: gen2=%d <= gen1=%d", gen2, gen1)
+	}
+
+	// 4. clearAllDiagnostics (enableDiagnostics=false) clears diagGen completely.
+	h.notify("workspace/didChangeConfiguration", protocol.DidChangeConfigurationParams{
+		Settings: json.RawMessage(`{"autoit":{"enableDiagnostics":false}}`),
+	})
+	h.callOK("workspace/symbol", protocol.WorkspaceSymbolParams{Query: "nope"}, &syms)
+
+	h.srv.diagMu.Lock()
+	diagGenLen = len(h.srv.diagGen)
+	h.srv.diagMu.Unlock()
+	if diagGenLen != 0 {
+		t.Fatalf("expected diagGen cleared when enableDiagnostics=false, got len=%d", diagGenLen)
+	}
+
+	// 5. FileDeleted for a directory cleans all child URIs in diagGen while keeping siblings intact.
+	subDir := filepath.Join(dir, "sub")
+	child1CK := workspace.CanonicalURI(workspace.PathToURI(filepath.Join(subDir, "one.au3")))
+	child2CK := workspace.CanonicalURI(workspace.PathToURI(filepath.Join(subDir, "nested", "two.au3")))
+	keepCK := workspace.CanonicalURI(workspace.PathToURI(filepath.Join(dir, "sub2", "keep.au3")))
+
+	h.srv.diagMu.Lock()
+	h.srv.diagGen[child1CK] = 100
+	h.srv.diagGen[child2CK] = 101
+	h.srv.diagGen[keepCK] = 102
+	h.srv.diagMu.Unlock()
+
+	h.notify("workspace/didChangeWatchedFiles", protocol.DidChangeWatchedFilesParams{
+		Changes: []protocol.FileEvent{
+			{URI: workspace.PathToURI(subDir), Type: protocol.FileDeleted},
+		},
+	})
+	h.callOK("workspace/symbol", protocol.WorkspaceSymbolParams{Query: "nope"}, &syms)
+
+	h.srv.diagMu.Lock()
+	_, hasChild1 := h.srv.diagGen[child1CK]
+	_, hasChild2 := h.srv.diagGen[child2CK]
+	_, hasKeep := h.srv.diagGen[keepCK]
+	h.srv.diagMu.Unlock()
+
+	if hasChild1 || hasChild2 {
+		t.Fatalf("expected directory FileDeleted to remove child diagGen entries (child1=%v child2=%v)", hasChild1, hasChild2)
+	}
+	if !hasKeep {
+		t.Fatalf("expected sibling directory entry %q to remain untouched", keepCK)
+	}
+}
+
+func TestWatchedFilesExclusionsAndSaveEchoDedup(t *testing.T) {
+	dir := t.TempDir()
+	outsideDir := t.TempDir()
+
+	libPath := filepath.Join(dir, "lib.au3")
+	mainPath := filepath.Join(dir, "main.au3")
+	validPath := filepath.Join(dir, "valid.au3")
+	backupPath := filepath.Join(dir, "BackUp", "main_old1.au3")
+	distPath := filepath.Join(dir, "dist", "bundle.au3")
+	outsidePath := filepath.Join(outsideDir, "ext.au3")
+
+	libSrc := "Func LibAlpha()\n    Return 1\nEndFunc\n"
+	mainSrc := "#include \"lib.au3\"\nLocal $v = LibAlpha()\n"
+	validSrc := "Func WatchedValidFn()\n    Return 42\nEndFunc\n"
+
+	libURI := writeTestFile(t, libPath, libSrc)
+	mainURI := writeTestFile(t, mainPath, mainSrc)
+	validURI := writeTestFile(t, validPath, validSrc)
+	backupURI := writeTestFile(t, backupPath, "Func ShouldNotIndexBackup()\nEndFunc\n")
+	distURI := writeTestFile(t, distPath, "Func ShouldNotIndexDist()\nEndFunc\n")
+	outsideURI := writeTestFile(t, outsidePath, "Func ShouldNotIndexOutside()\nEndFunc\n")
+
+	var (
+		execMu    sync.Mutex
+		execCount = make(map[string]int)
+	)
+	mockExec := func(_ context.Context, _ string, args []string, _ string) ([]byte, error) {
+		if len(args) == 0 {
+			return nil, nil
+		}
+		target := workspace.CanonicalPath(args[len(args)-1])
+		execMu.Lock()
+		execCount[target]++
+		execMu.Unlock()
+		return nil, nil
+	}
+
+	h := newTestHarness(t, Options{ExecFunc: mockExec})
+	h.initialize(dir, map[string]any{
+		"checkPath":         "mock-au3check",
+		"enableDiagnostics": true,
+		"diagnostics":       map[string]any{"onType": false, "debounceMs": 20, "maxConcurrent": 2},
+		"workspace":         map[string]any{"enableBackgroundIndex": false},
+	})
+
+	// 1. Watched file events must index valid workspace files (compacted) and skip excluded/outside files.
+	h.notify("workspace/didChangeWatchedFiles", protocol.DidChangeWatchedFilesParams{
+		Changes: []protocol.FileEvent{
+			{URI: validURI, Type: protocol.FileCreated},
+			{URI: backupURI, Type: protocol.FileCreated},
+			{URI: distURI, Type: protocol.FileCreated},
+			{URI: outsideURI, Type: protocol.FileCreated},
+		},
+	})
+	var syms []protocol.SymbolInformation
+	h.callOK("workspace/symbol", protocol.WorkspaceSymbolParams{Query: "WatchedValidFn"}, &syms)
+	if len(syms) != 1 || syms[0].Name != "WatchedValidFn" {
+		t.Fatalf("expected valid watched file to be indexed, got %+v", syms)
+	}
+	if validDoc, ok := h.srv.ws.GetDocument(validURI); !ok || validDoc == nil {
+		t.Fatal("expected valid.au3 in workspace docs")
+	} else if validDoc.Lines != nil || len(validDoc.Tokens) != 0 {
+		t.Fatalf("expected non-open watched doc to be compacted (Lines=%v, Tokens=%d)", validDoc.Lines != nil, len(validDoc.Tokens))
+	}
+
+	for name, uri := range map[string]protocol.DocumentURI{
+		"BackUp":  backupURI,
+		"dist":    distURI,
+		"outside": outsideURI,
+	} {
+		if _, ok := h.srv.ws.GetDocument(uri); ok {
+			t.Fatalf("excluded/outside watched file %s (%s) must NOT be indexed", name, uri)
+		}
+	}
+
+	// 2. didSave on an open file followed immediately by FileChanged watcher echo must NOT
+	// double-trigger diagnostics on the saved file or its open reverse dependents.
+	h.didOpen(libURI, 1, libSrc)
+	_ = h.waitDiagnostics(libURI, 3*time.Second, nil)
+	h.didOpen(mainURI, 1, mainSrc)
+	_ = h.waitDiagnostics(mainURI, 3*time.Second, nil)
+
+	execMu.Lock()
+	clear(execCount)
+	execMu.Unlock()
+
+	libUpdated := "Func LibAlpha()\n    Return 2\nEndFunc\n"
+	writeTestFile(t, libPath, libUpdated)
+	h.didSave(libURI, &libUpdated)
+	h.notify("workspace/didChangeWatchedFiles", protocol.DidChangeWatchedFilesParams{
+		Changes: []protocol.FileEvent{
+			{URI: libURI, Type: protocol.FileChanged},
+		},
+	})
+
+	_ = h.waitDiagnostics(libURI, 3*time.Second, nil)
+	_ = h.waitDiagnostics(mainURI, 3*time.Second, nil)
+	// Wait briefly to confirm no duplicate echo check fires.
+	time.Sleep(80 * time.Millisecond)
+
+	execMu.Lock()
+	libCalls := execCount[workspace.CanonicalPath(libPath)]
+	mainCalls := execCount[workspace.CanonicalPath(mainPath)]
+	execMu.Unlock()
+	if libCalls != 1 || mainCalls != 1 {
+		t.Fatalf("expected exactly 1 AU3Check run each for lib.au3 and reverse-dependent main.au3 after save+watcher echo, got lib=%d main=%d", libCalls, mainCalls)
+	}
+}

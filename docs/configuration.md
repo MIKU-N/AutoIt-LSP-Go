@@ -62,8 +62,8 @@ All path settings (`autoit.aiPath`, `autoit.wrapperPath`, `autoit.checkPath`, `a
 | Setting | Type | Default | Description & Behavior |
 | :--- | :--- | :--- | :--- |
 | `autoit.workspace.enableBackgroundIndex` | `boolean` | `true` | Enables asynchronous background scanning of workspace `.au3` files after the Go LSP server starts, powering cross-file Go to Definition, Find References, Workspace Symbols, and Rename. |
-| `autoit.workspace.maxFiles` | `number` | `2000` | Maximum number of `.au3` files scanned during background indexing (minimum `0`). Set to `0` for **unlimited** indexing; lower this value on huge repositories to reduce initial scan overhead. |
-| `autoit.workspace.exclude` | `string[]` | `["**/node_modules/**", "**/.git/**", "**/BackUp/**", "**/_old*.au3", "**/dist/**", "**/build/**"]` | Glob patterns excluded from workspace scanning and indexing. The server also applies workspace root `.gitignore` rules automatically and always ignores non-`.au3` files such as `.a3x`. |
+| `autoit.workspace.maxFiles` | `number` | `2000` | Maximum number of `.au3` files indexed across background scanning and watched-file events (minimum `0`). Set to `0` for **unlimited** indexing; lower this value on huge repositories to reduce scan and memory overhead. |
+| `autoit.workspace.exclude` | `string[]` | `["**/node_modules/**", "**/.git/**", "**/BackUp/**", "**/_old*.au3", "**/dist/**", "**/build/**"]` | Glob patterns excluded from workspace scanning, watched-file indexing, and on-close disk restoration. The server also applies workspace root `.gitignore` rules automatically and always ignores non-`.au3` files such as `.a3x`. |
 | `autoit.definition.fallbackToWorkspace` | `boolean` | `true` | Fall back to workspace-wide symbol tables when a symbol is not found in the current file, forward `#include` chain, or sibling modules. **Controls both Go to Definition and Hover for user functions/variables.** If still unmatched in user code, official UDFs/constants jump to local `Include\*.au3` sources (or offline read-only built-in stubs), while native built-in functions and macros jump to the read-only built-in declaration view. |
 | `autoit.completion.autoInsertInclude` | `boolean` | `true` | When accepting an official UDF or official `$` global constant completion (from local `Include\*.au3` stdlib or expanded offline built-in constants), automatically inserts the missing `#include <...>` line if neither the current file nor its forward `#include` chain includes it (appended after existing `#include` lines, or placed cleanly below leading comments, `#AutoIt3Wrapper`, `#RequireAdmin`, `#NoTrayIcon`, and `#pragma` blocks). For already-typed symbols, press `Ctrl+.` to invoke the `Add #include <...>` Quick Fix. |
 
@@ -315,6 +315,8 @@ Ideal for iterating on a specific parsing or helper function without running the
   "autoit.diagnostics.maxConcurrent": 1
 }
 ```
+
+> **Memory tuning (`GOMEMLIMIT`)**: In LSP mode (`--stdio`), `autoit-lsp` automatically applies a default `512 MiB` Go soft memory limit when `GOMEMLIMIT` is unset. For unusually large workspaces or custom memory budgets, set the `GOMEMLIMIT` environment variable before starting VS Code (for example, `GOMEMLIMIT=1GiB` or `GOMEMLIMIT=off`).
 
 ### 5.4 Fixing Non-ASCII / CJK Garbled Output in Output Panel or Diagnostics
 

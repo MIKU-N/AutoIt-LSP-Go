@@ -104,6 +104,9 @@ func (s *Server) handleCodeAction(ctx context.Context, params protocol.CodeActio
 
 	// 2. Inspect tokens covered by or referenced in params.Context.Diagnostics.
 	for i, diag := range params.Context.Diagnostics {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		matchedAny := false
 		for _, tok := range tokensInRange(doc, diag.Range) {
 			recordToken(tok, i)
@@ -130,9 +133,10 @@ func (s *Server) handleCodeAction(ctx context.Context, params protocol.CodeActio
 		return []protocol.CodeAction{}, nil
 	}
 
+	anchor := computeIncludeInsertAnchor(doc)
 	actions := make([]protocol.CodeAction, 0, len(ordered))
 	for _, item := range ordered {
-		edit := buildIncludeInsertEdit(doc, item.header)
+		edit := anchor.editFor(item.header)
 		actions = append(actions, protocol.CodeAction{
 			Title:       fmt.Sprintf("Add #include <%s>", item.header),
 			Kind:        protocol.CodeActionQuickFix,

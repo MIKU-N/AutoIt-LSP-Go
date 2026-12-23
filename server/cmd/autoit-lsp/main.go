@@ -8,6 +8,8 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"runtime/debug"
+	"strings"
 	"syscall"
 
 	"github.com/MIKU-N/AutoIt-LSP-Go/server/internal/dap"
@@ -16,7 +18,17 @@ import (
 )
 
 // version is overridden at build time via `-ldflags="-X main.version=..."`.
-var version = "0.2.2"
+var version = "0.2.3"
+
+// defaultLSPMemoryLimit sets a soft memory limit for the long-lived LSP server
+// when GOMEMLIMIT is not explicitly configured in the environment.
+const defaultLSPMemoryLimit int64 = 512 << 20 // 512 MiB
+
+func applyDefaultLSPMemoryLimit() {
+	if strings.TrimSpace(os.Getenv("GOMEMLIMIT")) == "" {
+		debug.SetMemoryLimit(defaultLSPMemoryLimit)
+	}
+}
 
 func main() {
 	os.Exit(run(os.Args[1:]))
@@ -80,6 +92,8 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
+
+	applyDefaultLSPMemoryLimit()
 
 	srv := server.New(server.Options{
 		Version:   version,

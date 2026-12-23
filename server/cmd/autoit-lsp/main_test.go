@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -401,4 +403,27 @@ func TestMainDAPInitializeAndDisconnect(t *testing.T) {
 			_ = s2cR.Close()
 		})
 	}
+}
+
+func TestApplyDefaultLSPMemoryLimit(t *testing.T) {
+	prev := debug.SetMemoryLimit(-1)
+	defer debug.SetMemoryLimit(prev)
+
+	t.Run("sets default 512 MiB limit when GOMEMLIMIT is unset", func(t *testing.T) {
+		t.Setenv("GOMEMLIMIT", "")
+		debug.SetMemoryLimit(math.MaxInt64)
+		applyDefaultLSPMemoryLimit()
+		if got := debug.SetMemoryLimit(-1); got != defaultLSPMemoryLimit {
+			t.Fatalf("debug.SetMemoryLimit(-1) = %d, want %d", got, defaultLSPMemoryLimit)
+		}
+	})
+
+	t.Run("respects explicit GOMEMLIMIT environment variable", func(t *testing.T) {
+		t.Setenv("GOMEMLIMIT", "off")
+		debug.SetMemoryLimit(math.MaxInt64)
+		applyDefaultLSPMemoryLimit()
+		if got := debug.SetMemoryLimit(-1); got != math.MaxInt64 {
+			t.Fatalf("expected explicit GOMEMLIMIT to leave limit untouched, got %d", got)
+		}
+	})
 }

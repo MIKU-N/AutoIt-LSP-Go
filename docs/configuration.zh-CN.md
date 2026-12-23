@@ -62,8 +62,8 @@
 | 配置项 | 类型 | 默认值 | 说明与行为 |
 | :--- | :--- | :--- | :--- |
 | `autoit.workspace.enableBackgroundIndex` | `boolean` | `true` | 是否在 Go LSP 服务器启动后于后台异步扫描工作区内的 `.au3` 文件，用于跨文件跳转、查找引用、全局符号搜索与重命名。 |
-| `autoit.workspace.maxFiles` | `number` | `2000` | 后台索引最多扫描的 `.au3` 文件数量（最小值 `0`）。设为 `0` 表示**不限制**文件数量；在超大仓库中调低此值可减少首次扫描开销。 |
-| `autoit.workspace.exclude` | `string[]` | `["**/node_modules/**", "**/.git/**", "**/BackUp/**", "**/_old*.au3", "**/dist/**", "**/build/**"]` | 工作区扫描与索引时忽略的 Glob 路径模式列表。服务端同时会自动应用工作区根目录下的 `.gitignore` 规则，且始终忽略 `.a3x` 等非 `.au3` 文件。 |
+| `autoit.workspace.maxFiles` | `number` | `2000` | 后台扫描与文件监听事件最多索引的 `.au3` 文件数量（最小值 `0`）。设为 `0` 表示**不限制**文件数量；在超大仓库中调低此值可降低扫描与内存开销。 |
+| `autoit.workspace.exclude` | `string[]` | `["**/node_modules/**", "**/.git/**", "**/BackUp/**", "**/_old*.au3", "**/dist/**", "**/build/**"]` | 工作区扫描、监听文件索引及关闭恢复时忽略的 Glob 路径模式列表。服务端同时会自动应用工作区根目录下的 `.gitignore` 规则，且始终忽略 `.a3x` 等非 `.au3` 文件。 |
 | `autoit.definition.fallbackToWorkspace` | `boolean` | `true` | 当当前文件、正向 `#include` 依赖链与兄弟模块中均未找到目标符号时，是否回退到全局工作区符号表查找。**该选项同时影响“转到定义”和用户函数/变量的悬停文档（Hover）。** 若仍未在用户工程中命中，官方 UDF / 全局常量会自动定位到本机 `Include\*.au3` 源码（或离线回退至只读内置声明视图），原生内置函数与宏则定位到只读内置声明视图。 |
 | `autoit.completion.autoInsertInclude` | `boolean` | `true` | 接受官方 UDF 函数或官方 `$` 全局常量补全项（覆盖本机 `Include\*.au3` 标准库与扩展离线内置常量）时，若当前文件及其正向 `#include` 依赖链均尚未包含所需头文件，自动插入对应的 `#include <...>` 语句（已有 `#include` 时接在末尾，否则自动跳过顶部文件注释、`#AutoIt3Wrapper`、`#RequireAdmin`、`#NoTrayIcon`、`#pragma` 等前导区块）。对于已手敲但未引入头文件的符号，也可按 `Ctrl+.` 执行 `Add #include <...>` 快速修复。 |
 
@@ -315,6 +315,8 @@ editorTextFocus && editorLangId == autoit && !inDebugMode && !autoit.hasBreakpoi
   "autoit.diagnostics.maxConcurrent": 1
 }
 ```
+
+> **内存调优（`GOMEMLIMIT`）**：在 LSP 模式（`--stdio`）下，未设置 `GOMEMLIMIT` 时 `autoit-lsp` 会默认应用 `512 MiB` 的 Go 软内存上限。针对超大仓库或自定义内存预算，可在启动 VS Code 前通过环境变量 `GOMEMLIMIT` 覆盖（例如 `GOMEMLIMIT=1GiB` 或 `GOMEMLIMIT=off`）。
 
 ### 5.4 解决中文输出面板或诊断乱码
 

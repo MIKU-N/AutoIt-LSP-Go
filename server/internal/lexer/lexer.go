@@ -11,11 +11,14 @@ import (
 // It never panics, even on malformed, binary, or half-typed input.
 func Lex(source string) *LexResult {
 	lines := NewLineIndex(source)
+	// Cap initial token slice pre-allocation so files dominated by comments or
+	// large embedded binary/hex strings do not allocate huge empty token arrays.
+	estTokens := min(len(source)/20+8, 1024)
 	l := &scanner{
 		src:         source,
 		lines:       lines,
 		atLineStart: true,
-		tokens:      make([]Token, 0, len(source)/6+1),
+		tokens:      make([]Token, 0, estTokens),
 	}
 
 	// Strip leading UTF-8 BOM while keeping byte Offset accurate in source.
@@ -32,11 +35,11 @@ func Lex(source string) *LexResult {
 	})
 
 	return &LexResult{
-		Tokens:        l.tokens,
-		Comments:      l.comments,
-		CommentBlocks: l.commentBlocks,
+		Tokens:        shrinkSlice(l.tokens),
+		Comments:      shrinkSlice(l.comments),
+		CommentBlocks: shrinkSlice(l.commentBlocks),
 		Lines:         lines,
-		Errors:        l.errors,
+		Errors:        shrinkSlice(l.errors),
 	}
 }
 
@@ -142,10 +145,17 @@ func (s *scanner) skipToEOL() {
 func (s *scanner) emit(kind TokenKind, start Position) {
 	end := s.pos()
 	text := s.src[start.Offset:end.Offset]
+	var lower string
+	switch kind {
+	case TokenIdent, TokenVariable, TokenMacro, TokenDirective, TokenIncludePath:
+		lower = strings.ToLower(text)
+	case TokenLParen, TokenRParen, TokenLBracket, TokenRBracket, TokenComma, TokenDot, TokenAssign, TokenOperator:
+		lower = text
+	}
 	s.tokens = append(s.tokens, Token{
 		Kind:  kind,
 		Text:  text,
-		Lower: strings.ToLower(text),
+		Lower: lower,
 		Range: Range{Start: start, End: end},
 	})
 }
@@ -156,7 +166,6 @@ func (s *scanner) emitComment(start Position) {
 	s.comments = append(s.comments, Token{
 		Kind:  TokenComment,
 		Text:  text,
-		Lower: strings.ToLower(text),
 		Range: Range{Start: start, End: end},
 	})
 }

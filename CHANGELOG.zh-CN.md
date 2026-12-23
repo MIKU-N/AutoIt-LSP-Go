@@ -4,6 +4,23 @@
 
 本文件记录 **AutoIt LSP (Go)** 的所有重要变更。
 
+## [0.2.3] - 2026-12-23
+
+### 修复
+- **LSP 服务器长时运行内存膨胀与堆驻留修复（`server/internal/lexer/`、`server/internal/parser/`、`server/internal/workspace/`）**：
+  - **非打开文档压缩与词法/语法内存瘦身（`lexer.go`、`token.go`、`ast.go`、`parser.go`、`index.go`）**：新增 `(*parser.Document).Compact()`，对所有非打开状态的后台、已关闭及外部文档剥离仅编辑器打开时所需的重型字段（`Lines`、`Tokens`、`Comments`、`Calls`、`FoldBlocks`、`Regions`、`SyntaxErrors`）、收缩保留切片并克隆/驻留所有保留字符串（同时保持已打开编辑器缓冲区完整）；移除只写不读的 `CallSite.ArgRanges` 并跳过非 `Opt`/`AutoItSetOption` 调用的表达式参数切分；在写入 `refIndex` 后清空重复的 `doc.References`；限制词法器与 `LineIndex` 初始切片预分配上限（`min(..., 1024)`）、通过 `shrinkSlice` 裁剪最终切片，并停止为 `Comment` 以及 `TokenString`/`TokenNumber`/`TokenUnknown` 计算未使用的 `.Lower`。
+  - **监听文件排除/上限校验、目录删除清理与配置变更裁剪（`index.go`、`graph.go`、`server/server.go`）**：新增 `Workspace.IndexWatchedFile`（接入 `handleDidChangeWatchedFiles`），严格校验工作区根目录归属、`.au3` 扩展名、默认排除规则（`BackUp/`、`_old*.au3`、`dist/`、`build/`、`.git/`、`node_modules/`）、`autoit.workspace.exclude`、根目录 `.gitignore` 及 `autoit.workspace.maxFiles`；更新 `CloseDocument` 在恢复磁盘文档前校验排除规则与 `MaxFiles`；扩展 `RemoveURI`（配合 `IncludeGraph.RemoveByPrefix`）在目录删除/重命名时同时清理精确 URI 及其下所有非打开子 URI；更新 `UpdateConfig` 在工作区根目录或排除规则变化时自动裁剪不再符合条件的非打开文档。
+  - **外部 `#include` 有界 LRU 缓存、并发单飞去重与依赖图竞态修复（`index.go`）**：为 `EnsureIncludedIndexed`/`ScopedDocuments` 按需拉入的外部 `#include` 头文件增加有界 LRU 淘汰机制（`defaultMaxExternalDocs = 128`，保护当前已打开文档的包含闭包不被淘汰）；外部非打开文件跳过将函数局部变量声明及被遮蔽的局部引用写入 `varIndex`/`refIndex`；为并发 `IndexFile` 加载增加 single-flight 去重；对持续无法解析的 `#include` 增加 5 秒冷却期（在文件系统变更时自动失效）；并引入 `graphOpMu` 串行化以消除 `indexFileFromDisk` 与 `RemoveURI` 之间的依赖图更新竞态。
+  - **消除 Go 子串钉住整块源码缓冲区（`index.go`、`stdlib.go`）**：对倒排索引外层 Map 键（`funcIndex`、`varIndex`、`refIndex`）、压缩文档保留字符串、`ApplyContentChanges` 显著缩短的前后缀删除文本以及 `extractStdlibFileSymbols` 提取的全部字段执行 `strings.Clone`，确保被替换、关闭、删除或扫描过的原始源码缓冲区能立即被 GC 回收。
+- **LSP 默认软内存上限、请求并发控制、补全减负与诊断状态清理（`server/cmd/autoit-lsp/`、`server/internal/protocol/`、`server/internal/server/`）**：
+  - **默认 `512 MiB` 软内存上限（`main.go`）**：在 LSP 模式下新增 `applyDefaultLSPMemoryLimit()`，当未设置或为空的 `GOMEMLIMIT` 时默认调用 `debug.SetMemoryLimit(512 << 20)`，同时完全尊重用户显式设置的 `GOMEMLIMIT`（含 `GOMEMLIMIT=off`）。
+  - **JSON-RPC 请求并发上限与取消短路（`protocol/jsonrpc.go`）**：在请求 goroutine 内引入 64 路并发信号量（`Conn.reqSem`，不阻塞串行通知与 `$/cancelRequest` 读取循环），并在序列化响应前再次检查 `reqCtx.Err()`，对已取消请求直接返回 `-32800`（`RequestCancelled`）而不再序列化大型响应体。
+  - **惰性补全解析与瞬态分配优化（`server.go`、`handlers_intel.go`、`handlers_nav.go`、`handlers_actions.go`）**：启用 `completionItem/resolve`（`ResolveProvider: true`）以延迟加载标准库常量/函数与内置符号的 Markdown 文档；将 `completeGeneral` 从 `SearchWorkspaceSymbols("", 0)` 改为直接读取 `Workspace.AllFunctions()`；在单次补全/快速修复请求内仅计算一次 `#include` 前导插入位置（`computeIncludeInsertAnchor` / `includeEditBuilder`）；在补全、引用、工作区符号和快速修复循环内加入 `ctx.Err()` 取消检查；并全面适配压缩后的非打开 `*parser.Document`（`Lines == nil || len(Tokens) == 0`）。
+  - **全局单调 `diagGen` 清理与保存回声去重（`server.go`、`diagnostics.go`）**：将 `Server.diagGen` 切换为服务端级单调递增计数器 `nextDiagGen`，使 `clearDiagnosticsOnClose`、`FileDeleted`（含被删目录前缀）、`clearAllDiagnostics` 与退出关闭均能安全清理 `s.diagGen` 条目且不会在快速重新打开时发生世代号复用冲突；新增 2 秒 `recentSaves` 窗口，消除 `textDocument/didSave` 后紧随而来的监听文件 `FileChanged` 回声所触发的重复反向依赖诊断。
+- **`AU3Check` 执行器与 VS Code 格式化器资源加固（`server/internal/au3check/`、`client/src/`）**：
+  - **有界输出捕获、`WaitDelay`、子串克隆与按需懒词法（`au3check/runner.go`）**：以有界 `8 MiB` 排空缓冲（`DefaultMaxOutputBytes`）与 `cmd.WaitDelay = 3s` 替换无上限 `cmd.CombinedOutput()`，防止失控输出或残留孙进程导致内存膨胀或 `cmd.Wait()` 永久阻塞；在 `ParseOutput` 与 `OwnerTracker` 中克隆 `scriptPath`/`message` 字符串，彻底消除对完整 `AU3Check` 输出缓冲的钉住；并为压缩或未索引的出错被包含文件增加按需瞬态词法解析（上限 `4 MiB`），在展开诊断 Token 范围后即可回收。
+  - **Tidy 进程树终止与输出上限（`client/src/processRunner.ts`、`client/src/formatter.ts`）**：导出 `terminateProcessTree` 并在 `AutoItFormatterController` 取消或超时时先在 Windows 上终止整棵进程树（`taskkill /T /F`）再清理临时目录，同时将捕获的 Tidy stdout/stderr 上限控制在 `1 MiB`。
+
 ## [0.2.2] - 2026-12-22
 
 ### 修复

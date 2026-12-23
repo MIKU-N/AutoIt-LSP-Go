@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/MIKU-N/AutoIt-LSP-Go/server/internal/lexer"
 )
@@ -140,12 +141,11 @@ type SymbolRef struct {
 	Range     lexer.Range
 }
 
-// CallSite represents a function invocation `Callee(arg1, arg2, ...)`.
+// CallSite represents a function invocation `Callee(...)`.
 type CallSite struct {
 	Callee      string
 	LowerCallee string
-	Range       lexer.Range   // callee start through closing ')' (or last token if unclosed)
-	ArgRanges   []lexer.Range // exact span of each argument expression
+	Range       lexer.Range // callee start through closing ')' (or last token if unclosed)
 }
 
 // ParseError represents a non-fatal lexical or structural diagnostic.
@@ -172,6 +172,111 @@ type Document struct {
 	HasMustDeclareVars bool
 	AU3CheckParams     []string
 	SyntaxErrors       []ParseError
+}
+
+// Compact strips heavy open-editor-only fields (Lines, Tokens, Comments, Calls,
+// FoldBlocks, Regions, SyntaxErrors), shrinks retained slices to exact length,
+// and clones every retained string so the original source buffer can be GC'd
+// immediately. Callers must invoke Compact before storing pointers to Elements
+// of Functions or Variables.
+func (d *Document) Compact() {
+	if d == nil {
+		return
+	}
+
+	d.Lines = nil
+	d.Tokens = nil
+	d.Comments = nil
+	d.Calls = nil
+	d.FoldBlocks = nil
+	d.Regions = nil
+	d.SyntaxErrors = nil
+
+	// Local interning map breaks all ties to the original source backing array
+	// while deduplicating repeated identifiers, FuncNames, and declaration keywords.
+	intern := make(map[string]string, 32)
+	cloneStr := func(s string) string {
+		if s == "" {
+			return ""
+		}
+		if v, ok := intern[s]; ok {
+			return v
+		}
+		c := strings.Clone(s)
+		intern[c] = c
+		return c
+	}
+
+	d.URI = strings.Clone(d.URI)
+
+	d.Includes = shrinkSlice(d.Includes)
+	for i := range d.Includes {
+		d.Includes[i].Path = cloneStr(d.Includes[i].Path)
+		d.Includes[i].RawPath = cloneStr(d.Includes[i].RawPath)
+	}
+
+	d.Functions = shrinkSlice(d.Functions)
+	for i := range d.Functions {
+		fn := &d.Functions[i]
+		fn.Name = cloneStr(fn.Name)
+		fn.LowerName = cloneStr(fn.LowerName)
+		// DocComments are usually unique per function; clone directly without polluting intern.
+		fn.DocComment = strings.Clone(fn.DocComment)
+		fn.Params = shrinkSlice(fn.Params)
+		for j := range fn.Params {
+			p := &fn.Params[j]
+			p.Name = cloneStr(p.Name)
+			p.LowerName = cloneStr(p.LowerName)
+			p.DefaultText = cloneStr(p.DefaultText)
+		}
+	}
+
+	d.Variables = shrinkSlice(d.Variables)
+	for i := range d.Variables {
+		v := &d.Variables[i]
+		v.Name = cloneStr(v.Name)
+		v.LowerName = cloneStr(v.LowerName)
+		v.FuncName = cloneStr(v.FuncName)
+		v.Keywords = shrinkSlice(v.Keywords)
+		for j := range v.Keywords {
+			v.Keywords[j] = cloneStr(v.Keywords[j])
+		}
+	}
+
+	d.MapAccesses = shrinkSlice(d.MapAccesses)
+	for i := range d.MapAccesses {
+		ma := &d.MapAccesses[i]
+		ma.MapName = cloneStr(ma.MapName)
+		ma.LowerMapName = cloneStr(ma.LowerMapName)
+		ma.Key = cloneStr(ma.Key)
+		ma.LowerKey = cloneStr(ma.LowerKey)
+		ma.FuncName = cloneStr(ma.FuncName)
+	}
+
+	d.References = shrinkSlice(d.References)
+	for i := range d.References {
+		r := &d.References[i]
+		r.Name = cloneStr(r.Name)
+		r.LowerName = cloneStr(r.LowerName)
+		r.FuncName = cloneStr(r.FuncName)
+	}
+
+	d.AU3CheckParams = shrinkSlice(d.AU3CheckParams)
+	for i := range d.AU3CheckParams {
+		d.AU3CheckParams[i] = cloneStr(d.AU3CheckParams[i])
+	}
+}
+
+func shrinkSlice[S ~[]E, E any](s S) S {
+	if len(s) == 0 {
+		return nil
+	}
+	if cap(s) == len(s) {
+		return s
+	}
+	out := make(S, len(s))
+	copy(out, s)
+	return out
 }
 
 // TokenAt returns the logical token at the 0-based LSP (line, utf16Char) position using binary search.

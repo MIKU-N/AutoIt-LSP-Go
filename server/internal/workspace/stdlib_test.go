@@ -3,9 +3,13 @@ package workspace
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"unsafe"
+
+	"github.com/MIKU-N/AutoIt-LSP-Go/server/internal/parser"
 )
 
 func TestDeriveStdIncludeDir(t *testing.T) {
@@ -171,4 +175,56 @@ func TestStdlibIndexExtractionHeaderPreferenceAndConcurrency(t *testing.T) {
 	if fnCnt, cCnt := ws.StdlibCounts(); fnCnt != 0 || cCnt != 0 {
 		t.Errorf("expected cleared stdlib index, got funcs=%d consts=%d", fnCnt, cCnt)
 	}
+}
+
+func TestExtractStdlibFileSymbolsDoesNotPinRawSource(t *testing.T) {
+	pad := strings.Repeat("; stdlib padding comment\n", 2048)
+	raw := strings.Join([]string{
+		`#include-once`,
+		`Global Const $std_flag = 42 ; inline constant description`,
+		`; single line function doc`,
+		`Func _std_helper($arg = "default_val")`,
+		`    Return $arg`,
+		`EndFunc`,
+		pad,
+	}, "\n")
+
+	doc := parser.Parse("file:///Include/TestStd.au3", raw)
+	funcs, consts := extractStdlibFileSymbols(doc, "TestStd.au3")
+	if len(funcs) != 1 || len(consts) != 1 {
+		t.Fatalf("got funcs=%d consts=%d, want 1 and 1", len(funcs), len(consts))
+	}
+
+	rawStart := uintptr(unsafe.Pointer(unsafe.StringData(raw)))
+	rawEnd := rawStart + uintptr(len(raw))
+	assertUnpinned := func(label, s string) {
+		t.Helper()
+		if len(s) == 0 {
+			return
+		}
+		p := uintptr(unsafe.Pointer(unsafe.StringData(s)))
+		if p >= rawStart && p < rawEnd {
+			t.Errorf("%s (%q) still pins raw stdlib source buffer", label, s)
+		}
+	}
+
+	fn := funcs[0]
+	assertUnpinned("Func.Name", fn.Name)
+	assertUnpinned("Func.LowerName", fn.LowerName)
+	assertUnpinned("Func.Signature", fn.Signature)
+	assertUnpinned("Func.Detail", fn.Detail)
+	assertUnpinned("Func.DocComment", fn.DocComment)
+	for _, p := range fn.Params {
+		assertUnpinned("Param.Name", p.Name)
+		assertUnpinned("Param.LowerName", p.LowerName)
+		assertUnpinned("Param.DefaultText", p.DefaultText)
+	}
+
+	c := consts[0]
+	assertUnpinned("Const.Name", c.Name)
+	assertUnpinned("Const.LowerName", c.LowerName)
+	assertUnpinned("Const.Signature", c.Signature)
+	assertUnpinned("Const.Detail", c.Detail)
+	assertUnpinned("Const.DocComment", c.DocComment)
+	runtime.KeepAlive(raw)
 }

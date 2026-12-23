@@ -11,7 +11,7 @@
 
 使用Go实现的 Autoit3 LSP 扩展，适用于vscode。把繁重的代码分析放进独立的 Go 可执行程序（`autoit-lsp.exe`）中执行，让大型 AutoIt3 项目也能保持流畅不卡顿，同时提供完整的智能补全、自动补 `#include`、跨文件与内置符号跳转、实时 `AU3Check` 查错、Windows 交互式断点调试（`--dap`）以及经典 AutoIt3 工具集成。
 
-**快速导航：** [安装指南](#安装指南) | [快速上手](#快速上手) | [核心功能](#核心功能) | [平台支持](#平台支持) | [常用配置](#常用配置) | [快捷键与命令](#快捷键与命令) | [常见问题](#常见问题) | [详细文档](#详细文档) | [许可证与致谢](#许可证与致谢)
+**快速导航：** [安装指南](#安装指南) | [快速上手](#快速上手) | [核心功能](#核心功能) | [平台支持](#平台支持) | [独立 LSP 服务器](#独立-lsp-服务器) | [常用配置](#常用配置) | [快捷键与命令](#快捷键与命令) | [常见问题](#常见问题) | [详细文档](#详细文档) | [许可证与致谢](#许可证与致谢)
 
 ---
 
@@ -28,7 +28,7 @@
 
 **独立服务器可执行文件（可选）：**
 
-[GitHub Releases](https://github.com/MIKU-N/AutoIt-LSP-Go/releases) 同时直接附带独立的 `autoit-lsp` 裸可执行文件（无需解压），覆盖 Windows（`autoit-lsp-<version>-windows-{amd64,arm64}.exe`）、Linux（`autoit-lsp-<version>-linux-{amd64,arm64}`）与 macOS（`autoit-lsp-<version>-darwin-{amd64,arm64}`），并在 GitHub Release 说明正文内直接列出各文件的 SHA-256 校验值（`## Checksums (SHA-256)`）。如需单独以 LSP（`--stdio`）/ DAP（`--dap`）模式运行，或在非 Windows 平台通过 `autoit.lsp.path` 指定原生二进制，直接下载对应平台的可执行文件即可（Linux / macOS 下载后请执行 `chmod +x` 赋予执行权限）。
+[GitHub Releases](https://github.com/MIKU-N/AutoIt-LSP-Go/releases) 同时直接附带独立的 `autoit-lsp` 裸可执行文件（无需解压），覆盖 Windows（`autoit-lsp-<version>-windows-{amd64,arm64}.exe`）、Linux（`autoit-lsp-<version>-linux-{amd64,arm64}`）与 macOS（`autoit-lsp-<version>-darwin-{amd64,arm64}`），并在 GitHub Release 说明正文内直接列出各文件的 SHA-256 校验值（`## Checksums (SHA-256)`）。如需单独以 LSP（`--stdio`）/ DAP（`--dap`）模式运行，或在非 Windows 平台通过 `autoit.lsp.path` 指定原生二进制，直接下载对应平台的可执行文件即可（Linux / macOS 下载后请执行 `chmod +x` 赋予执行权限）。快速了解请见 [独立 LSP 服务器](#独立-lsp-服务器)，在其他编辑器中配置或编写自定义插件请查阅 [独立 LSP 服务器与编辑器集成指南](./docs/standalone-lsp.zh-CN.md)。
 
 **环境要求：**
 
@@ -136,6 +136,19 @@ $mUser.age = 30
 | **Tidy 格式化与 AutoIt 工具** | ✓ | **仅 Windows** |
 
 > **说明**：AutoIt3 本身是 Windows 自动化语言。编辑与代码智能分析支持全平台，交互式断点调试（需本机 `AutoIt3.exe`）、脚本运行、`AU3Check`、Tidy 与原生工具需在 Windows 下使用。
+
+---
+
+## 独立 LSP 服务器
+
+不使用 VS Code？你可以将 **`autoit-lsp`** 作为独立的 AutoIt3 语言服务器（LSP 3.17），直接接入任何支持 LSP 协议的编辑器——例如 **Neovim**、**Helix**、**Emacs**、**Sublime Text** 或 **Zed**——也可以基于它快速封装自己的编辑器插件。
+
+- **零 VS Code / Node.js 依赖**：单个静态编译的 Go 可执行文件（`CGO_ENABLED=0`），内置 AutoIt3 离线文档数据库与 DAP 调试运行时，下载即可运行。
+- **全平台裸可执行文件直下**：在 [GitHub Releases](https://github.com/MIKU-N/AutoIt-LSP-Go/releases) 直接提供 Windows、Linux 与 macOS（`amd64` / `arm64`）裸二进制文件及内联 SHA-256 校验值，无需解压；也可使用 Go `1.27+` 从源码构建。
+- **开箱即用的标准 stdio LSP**：针对 `.au3` 文件（语言标识 `autoit`）启动 `autoit-lsp`（或 `autoit-lsp --stdio`），即可获得智能补全与自动 `#include`、悬停文档、参数签名、转到定义、查找引用、安全重命名、文档/工作区符号、代码折叠、`#include` 跳转链接、`Add #include` 快速修复及语法诊断（Windows 支持实时 `AU3Check.exe`，跨平台内置语法检查）。
+- **轻松编写第三方编辑器插件**：通过标准 LSP `initializationOptions` 或 `workspace/didChangeConfiguration`（`{ "autoit": { ... } }`）下发配置；按需接入 `autoit/virtualDocument` 自定义请求以支持内置函数与宏的只读跳转（`autoit-builtin:///builtins.au3`）；通过 `--dap` 启用 Windows 交互式调试；还可直接复用仓库中 MIT 许可的 TextMate 语法高亮（`syntaxes/`）与代码片段（`snippets/`）。
+
+> **完整指南**：获取下载与 SHA-256 校验步骤、命令行参数、LSP 能力清单、JSON 配置项、Neovim / Helix / Emacs / Sublime Text / Zed 及通用 LSP 客户端开箱配置示例，以及第三方插件开发清单，请参阅 **[独立 LSP 服务器与编辑器集成指南](./docs/standalone-lsp.zh-CN.md)**。
 
 ---
 
@@ -256,6 +269,7 @@ $mUser.age = 30
 
 完整配置清单、内部技术设计与源码构建指南已整理到 `docs/` 目录：
 
+- [独立 LSP 服务器与编辑器集成指南（docs/standalone-lsp.zh-CN.md）](./docs/standalone-lsp.zh-CN.md) — 在 Neovim、Helix、Emacs、Sublime Text、Zed 或任意 LSP 客户端中独立使用 `autoit-lsp`，以及自定义编辑器插件开发指南
 - [完整配置与命令手册（docs/configuration.zh-CN.md）](./docs/configuration.zh-CN.md) — 全部 26 个 `autoit.*` 配置项、全部 15 个 `launch.json` 调试属性、路径变量规则、全部 16 个命令与常见配置场景
 - [系统架构与技术实现（docs/architecture.zh-CN.md）](./docs/architecture.zh-CN.md) — 双进程架构、词法/容错解析、标准库与工作区索引、内置虚拟声明文档、实时 `AU3Check` 以及 `--dap` 交互式调试器原理（含单函数调试）
 - [本地开发、构建与测试（docs/development.zh-CN.md）](./docs/development.zh-CN.md) — Go + Node 本地构建、单元测试与 Windows VSIX E2E 测试、`--dap` 调试测试与 CI 冒烟测试、国际化/添加新语言、刷新内置文档与 CI/CD 说明
@@ -285,4 +299,4 @@ $mUser.age = 30
 
 ---
 
-**快速导航：** [安装指南](#安装指南) | [快速上手](#快速上手) | [核心功能](#核心功能) | [平台支持](#平台支持) | [常用配置](#常用配置) | [快捷键与命令](#快捷键与命令) | [常见问题](#常见问题) | [详细文档](#详细文档) | [许可证与致谢](#许可证与致谢)
+**快速导航：** [安装指南](#安装指南) | [快速上手](#快速上手) | [核心功能](#核心功能) | [平台支持](#平台支持) | [独立 LSP 服务器](#独立-lsp-服务器) | [常用配置](#常用配置) | [快捷键与命令](#快捷键与命令) | [常见问题](#常见问题) | [详细文档](#详细文档) | [许可证与致谢](#许可证与致谢)

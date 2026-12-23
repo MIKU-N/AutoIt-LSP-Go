@@ -11,7 +11,7 @@
 
 An AutoIt3 LSP extension for VS Code, implemented in Go. Powered by a standalone Go binary (`autoit-lsp.exe`), it keeps VS Code fast and responsive on large workspaces while providing accurate IntelliSense, automatic `#include` management, cross-file navigation, real-time `AU3Check` diagnostics, interactive Windows debugging (`--dap`), and classic Windows AutoIt3 tools.
 
-**Quick Links:** [Installation](#installation) | [Quick Start](#quick-start) | [Features](#features) | [Platform Support](#platform-support) | [Configuration](#configuration) | [Keyboard Shortcuts](#keyboard-shortcuts) | [Troubleshooting](#troubleshooting) | [Documentation](#documentation) | [License](#license)
+**Quick Links:** [Installation](#installation) | [Quick Start](#quick-start) | [Features](#features) | [Platform Support](#platform-support) | [Standalone LSP Server](#standalone-lsp-server) | [Configuration](#configuration) | [Keyboard Shortcuts](#keyboard-shortcuts) | [Troubleshooting](#troubleshooting) | [Documentation](#documentation) | [License](#license)
 
 ---
 
@@ -28,7 +28,7 @@ An AutoIt3 LSP extension for VS Code, implemented in Go. Powered by a standalone
 
 **Standalone Server Executables (Optional):**
 
-[GitHub Releases](https://github.com/MIKU-N/AutoIt-LSP-Go/releases) also attaches standalone `autoit-lsp` bare executables directly (no archive extraction required) for Windows (`autoit-lsp-<version>-windows-{amd64,arm64}.exe`), Linux (`autoit-lsp-<version>-linux-{amd64,arm64}`), and macOS (`autoit-lsp-<version>-darwin-{amd64,arm64}`), with SHA-256 checksums listed inline in the GitHub Release notes (`## Checksums (SHA-256)`). Download the binary matching your platform (and run `chmod +x` on Linux/macOS) if you want to run `autoit-lsp` standalone (`--stdio` LSP or `--dap` debugger) or point `autoit.lsp.path` to a custom native binary.
+[GitHub Releases](https://github.com/MIKU-N/AutoIt-LSP-Go/releases) also attaches standalone `autoit-lsp` bare executables directly (no archive extraction required) for Windows (`autoit-lsp-<version>-windows-{amd64,arm64}.exe`), Linux (`autoit-lsp-<version>-linux-{amd64,arm64}`), and macOS (`autoit-lsp-<version>-darwin-{amd64,arm64}`), with SHA-256 checksums listed inline in the GitHub Release notes (`## Checksums (SHA-256)`). Download the binary matching your platform (and run `chmod +x` on Linux/macOS) if you want to run `autoit-lsp` standalone (`--stdio` LSP or `--dap` debugger) or point `autoit.lsp.path` to a custom native binary. See [Standalone LSP Server](#standalone-lsp-server) for a quick overview, or the [Standalone LSP Server & Editor Integration Guide](./docs/standalone-lsp.md) for setup in other editors and custom plugins.
 
 **Prerequisites:**
 
@@ -136,6 +136,19 @@ Settings descriptions, command titles, context menus, status messages, and runti
 | **Code Formatting (`Tidy`) & AutoIt Tools** | ✓ | **Windows only** |
 
 > **Note:** AutoIt3 itself is a Windows automation language. Full editing intelligence works cross-platform, while interactive debugging (requiring local `AutoIt3.exe`), script execution, `AU3Check`, Tidy, and native AutoIt tools require Windows.
+
+---
+
+## Standalone LSP Server
+
+Don't use VS Code? You can use **`autoit-lsp`** independently as a standalone AutoIt3 Language Server (LSP 3.17) in any LSP-capable editor — such as **Neovim**, **Helix**, **Emacs**, **Sublime Text**, or **Zed** — or wrap it to build your own editor plugin.
+
+- **Zero VS Code or Node.js dependency**: Ships as a single static Go binary (`CGO_ENABLED=0`) with the built-in AutoIt3 documentation database and DAP runtime embedded inside.
+- **Direct bare binaries for all major platforms**: Download ready-to-run executables for Windows, Linux, and macOS (`amd64` and `arm64`) directly from [GitHub Releases](https://github.com/MIKU-N/AutoIt-LSP-Go/releases) with inline SHA-256 checksums — no archive extraction required — or compile from source with Go `1.27+`.
+- **Standard stdio LSP out of the box**: Start `autoit-lsp` (or `autoit-lsp --stdio`) for `.au3` files (language ID `autoit`) to get smart completions with auto-`#include`, hover docs, signature help, Go to Definition, Find References, safe Rename, document/workspace symbols, folding, clickable `#include` links, `Add #include` Quick Fixes, and diagnostics (live `AU3Check.exe` on Windows; built-in syntax checks cross-platform).
+- **Built for easy plugin authoring**: Pass settings through standard LSP `initializationOptions` or `workspace/didChangeConfiguration` (`{ "autoit": { ... } }`), optionally wire the `autoit/virtualDocument` request for built-in function/macro Go to Definition (`autoit-builtin:///builtins.au3`), invoke `--dap` for Windows interactive debugging, and reuse the repository's MIT-licensed TextMate grammars (`syntaxes/`) and snippets (`snippets/`).
+
+> **Full Guide:** For download & SHA-256 verification steps, CLI flags, supported LSP capabilities, JSON settings, ready-to-use configs for Neovim, Helix, Emacs, Sublime Text, Zed, and generic LSP clients, plus a step-by-step plugin authoring checklist, see the **[Standalone LSP Server & Editor Integration Guide](./docs/standalone-lsp.md)**.
 
 ---
 
@@ -251,6 +264,7 @@ When debugging scripts that trigger a Windows UAC prompt (`#RequireAdmin`, `"run
 
 Detailed references and contributor guides live in `docs/`:
 
+- [Standalone LSP Server & Editor Integration Guide (`docs/standalone-lsp.md`)](./docs/standalone-lsp.md) — Using the standalone `autoit-lsp` binary in Neovim, Helix, Emacs, Sublime Text, Zed, or any LSP client, plus a guide to building custom editor plugins
 - [Configuration & Commands Reference (`docs/configuration.md`)](./docs/configuration.md) — All 26 `autoit.*` settings, all 15 `launch.json` debug attributes, path variables, all 16 commands, and configuration recipes
 - [Architecture & Technical Design (`docs/architecture.md`)](./docs/architecture.md) — Two-process design, lexer/parser, workspace & stdlib indexing, virtual built-in stub, live `AU3Check` pipeline, and `--dap` interactive debugger internals (including single-function debugging)
 - [Development, Building & Testing (`docs/development.md`)](./docs/development.md) — Building Go + TypeScript from source, unit & VSIX E2E tests, `--dap` testing & CI smoke tests, adding new locales, refreshing built-in docs, and CI/CD
@@ -280,4 +294,4 @@ See [NOTICE](./NOTICE) for full third-party notices and exact license boundaries
 
 ---
 
-**Quick Links:** [Installation](#installation) | [Quick Start](#quick-start) | [Features](#features) | [Platform Support](#platform-support) | [Configuration](#configuration) | [Keyboard Shortcuts](#keyboard-shortcuts) | [Troubleshooting](#troubleshooting) | [Documentation](#documentation) | [License](#license)
+**Quick Links:** [Installation](#installation) | [Quick Start](#quick-start) | [Features](#features) | [Platform Support](#platform-support) | [Standalone LSP Server](#standalone-lsp-server) | [Configuration](#configuration) | [Keyboard Shortcuts](#keyboard-shortcuts) | [Troubleshooting](#troubleshooting) | [Documentation](#documentation) | [License](#license)

@@ -2,9 +2,9 @@
 
 **English** | [简体中文](./configuration.zh-CN.md)
 
-[← Back to README](../README.md) · **Configuration** · [Architecture](./architecture.md) · [Development](./development.md) · [Changelog](../CHANGELOG.md)
+[← Back to README](../README.md) · [Standalone LSP](./standalone-lsp.md) · **Configuration** · [Architecture](./architecture.md) · [Development](./development.md) · [Changelog](../CHANGELOG.md)
 
-This reference documents all **26 `autoit.*` settings**, path variable expansion rules, all **16 registered commands & shortcuts** (including Function CodeLens and quick breakpoint commands), all **15 interactive debugging (`launch.json`) attributes**, and common configuration recipes for **AutoIt LSP (Go)**.
+This reference documents all **26 `autoit.*` settings**, path variable expansion rules, all **16 registered commands & shortcuts** (including Function CodeLens and quick breakpoint commands), all **15 interactive debugging (`launch.json`) attributes**, and common configuration recipes for **AutoIt LSP (Go)**. If you are running the standalone `autoit-lsp` binary outside VS Code (Neovim, Helix, Emacs, Sublime Text, Zed, or a custom editor plugin), see the [Standalone LSP Server & Editor Integration Guide](./standalone-lsp.md) for the exact LSP JSON configuration schema and standalone caveats (such as pre-expanded paths).
 
 > **Multi-Language UI (i18n / l10n)**: The extension ships with standard VS Code two-layer localization (`package.nls*.json` and `l10n/bundle.l10n*.json`). Setting descriptions, command titles, context menus, Function CodeLens labels, and runtime messages automatically match your VS Code display language (English default and Simplified Chinese `zh-cn` built in, with easy extensibility for additional locales).
 

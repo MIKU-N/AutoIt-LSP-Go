@@ -2,7 +2,7 @@
 
 **English** | [简体中文](./development.zh-CN.md)
 
-[← Back to README](../README.md) · [Configuration](./configuration.md) · [Architecture](./architecture.md) · **Development** · [Changelog](../CHANGELOG.md)
+[← Back to README](../README.md) · [Standalone LSP](./standalone-lsp.md) · [Configuration](./configuration.md) · [Architecture](./architecture.md) · **Development** · [Changelog](../CHANGELOG.md)
 
 This guide explains how to build **AutoIt LSP (Go)** from source, run Go unit tests and real VS Code VSIX end-to-end tests, add new localizations (i18n / l10n), maintain the synchronized bilingual documentation, refresh the embedded AutoIt3 built-in dataset, and understand the GitHub Actions CI/CD pipeline.
 
@@ -54,7 +54,9 @@ This guide explains how to build **AutoIt LSP (Go)** from source, run Go unit te
 │   ├── configuration.md        # Configuration & commands reference (English default)
 │   ├── configuration.zh-CN.md  # Configuration & commands reference (Simplified Chinese)
 │   ├── development.md          # Development, building & testing guide (English default)
-│   └── development.zh-CN.md    # Development, building & testing guide (Simplified Chinese)
+│   ├── development.zh-CN.md    # Development, building & testing guide (Simplified Chinese)
+│   ├── standalone-lsp.md       # Standalone LSP server & editor integration guide (English default)
+│   └── standalone-lsp.zh-CN.md # Standalone LSP server & editor integration guide (Simplified Chinese)
 ├── README.md                   # English default homepage (with top switcher to Chinese)
 ├── README.zh-CN.md             # Simplified Chinese companion homepage
 ├── CHANGELOG.md                # English default changelog
@@ -109,7 +111,7 @@ cd server
 go build -o ../bin/autoit-lsp ./cmd/autoit-lsp
 ```
 
-On non-Windows hosts the extension automatically falls back to `bin/autoit-lsp`, or you can point `autoit.lsp.path` directly to any custom binary. Pre-built standalone `autoit-lsp` bare executables (`autoit-lsp-<version>-windows-{amd64,arm64}.exe`, `autoit-lsp-<version>-linux-{amd64,arm64}`, and `autoit-lsp-<version>-darwin-{amd64,arm64}`, with inline SHA-256 checksums in the Release notes) are also attached directly to [GitHub Releases](https://github.com/MIKU-N/AutoIt-LSP-Go/releases) for standalone LSP/DAP usage or `autoit.lsp.path`.
+On non-Windows hosts the extension automatically falls back to `bin/autoit-lsp`, or you can point `autoit.lsp.path` directly to any custom binary. Pre-built standalone `autoit-lsp` bare executables (`autoit-lsp-<version>-windows-{amd64,arm64}.exe`, `autoit-lsp-<version>-linux-{amd64,arm64}`, and `autoit-lsp-<version>-darwin-{amd64,arm64}`, with inline SHA-256 checksums in the Release notes) are also attached directly to [GitHub Releases](https://github.com/MIKU-N/AutoIt-LSP-Go/releases) for standalone LSP/DAP usage or `autoit.lsp.path` (see the [Standalone LSP Server & Editor Integration Guide](./standalone-lsp.md) for non-VS Code editor setup and plugin authoring).
 
 ### 3.3 Command-Line Flags
 
@@ -249,7 +251,7 @@ The extension uses VS Code's standard two-layer localization architecture, autom
 
 ### 7.3 Synchronized Bilingual Documentation Layout
 
-All 5 Markdown documentation pairs in the repository are maintained in lockstep as **English default + Simplified Chinese companion (`.zh-CN.md`)**:
+All 6 Markdown documentation pairs in the repository are maintained in lockstep as **English default + Simplified Chinese companion (`.zh-CN.md`)**:
 
 | English Default | Simplified Chinese Companion |
 | :--- | :--- |
@@ -258,6 +260,7 @@ All 5 Markdown documentation pairs in the repository are maintained in lockstep 
 | [docs/architecture.md](./architecture.md) | `docs/architecture.zh-CN.md` |
 | [docs/configuration.md](./configuration.md) | `docs/configuration.zh-CN.md` |
 | [docs/development.md](./development.md) | `docs/development.zh-CN.md` |
+| [docs/standalone-lsp.md](./standalone-lsp.md) | `docs/standalone-lsp.zh-CN.md` |
 
 Documentation conventions:
 - **Top language switcher**: English docs display `**English** | [简体中文](./<name>.zh-CN.md)` at the top; Simplified Chinese companions display `**简体中文** | [English](./<name>.md)`.

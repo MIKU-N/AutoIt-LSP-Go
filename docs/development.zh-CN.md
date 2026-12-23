@@ -2,7 +2,7 @@
 
 **简体中文** | [English](./development.md)
 
-[← 返回首页](../README.zh-CN.md) · [配置与命令](./configuration.zh-CN.md) · [系统架构](./architecture.zh-CN.md) · **开发与测试** · [更新日志](../CHANGELOG.zh-CN.md)
+[← 返回首页](../README.zh-CN.md) · [独立 LSP](./standalone-lsp.zh-CN.md) · [配置与命令](./configuration.zh-CN.md) · [系统架构](./architecture.zh-CN.md) · **开发与测试** · [更新日志](../CHANGELOG.zh-CN.md)
 
 本文档介绍如何从源码构建 **AutoIt LSP (Go)**、运行单元测试与真实 VS Code VSIX 端到端测试、国际化与添加新语言、维护同步中英双语文档、更新内置 AutoIt3 文档数据集，以及仓库的 GitHub Actions CI/CD 流程。
 
@@ -54,7 +54,9 @@
 │   ├── configuration.md        # 英文配置与命令参考（默认）
 │   ├── configuration.zh-CN.md  # 简体中文配置与命令参考
 │   ├── development.md          # 英文开发与测试指南（默认）
-│   └── development.zh-CN.md    # 简体中文开发与测试指南
+│   ├── development.zh-CN.md    # 简体中文开发与测试指南
+│   ├── standalone-lsp.md       # 英文独立 LSP 服务器与编辑器集成指南（默认）
+│   └── standalone-lsp.zh-CN.md # 简体中文独立 LSP 服务器与编辑器集成指南
 ├── README.md                   # 英文默认首页文档（顶部附带中文版切换链接）
 ├── README.zh-CN.md             # 简体中文版首页文档
 ├── CHANGELOG.md                # 英文默认更新日志
@@ -109,7 +111,7 @@ cd server
 go build -o ../bin/autoit-lsp ./cmd/autoit-lsp
 ```
 
-扩展在非 Windows 环境下会自动回退查找 `bin/autoit-lsp`，也可以通过设置 `autoit.lsp.path` 直接指向任意自定义二进制。此外，[GitHub Releases](https://github.com/MIKU-N/AutoIt-LSP-Go/releases) 也直接附带面向 Windows（`autoit-lsp-<version>-windows-{amd64,arm64}.exe`）、Linux（`autoit-lsp-<version>-linux-{amd64,arm64}`）与 macOS（`autoit-lsp-<version>-darwin-{amd64,arm64}`）的预编译独立 `autoit-lsp` 裸可执行文件（发行说明正文内直接给出 SHA-256 校验值），可用于独立 LSP/DAP 场景或直接配置 `autoit.lsp.path`。
+扩展在非 Windows 环境下会自动回退查找 `bin/autoit-lsp`，也可以通过设置 `autoit.lsp.path` 直接指向任意自定义二进制。此外，[GitHub Releases](https://github.com/MIKU-N/AutoIt-LSP-Go/releases) 也直接附带面向 Windows（`autoit-lsp-<version>-windows-{amd64,arm64}.exe`）、Linux（`autoit-lsp-<version>-linux-{amd64,arm64}`）与 macOS（`autoit-lsp-<version>-darwin-{amd64,arm64}`）的预编译独立 `autoit-lsp` 裸可执行文件（发行说明正文内直接给出 SHA-256 校验值），可用于独立 LSP/DAP 场景或直接配置 `autoit.lsp.path`（非 VS Code 编辑器接入与插件开发指南请参见 [独立 LSP 服务器与编辑器集成指南](./standalone-lsp.zh-CN.md)）。
 
 ### 3.3 命令行参数
 
@@ -249,7 +251,7 @@ VSIX_PATH=./autoit-lsp-go-0.2.3.vsix npm run test:e2e:vsix
 
 ### 7.3 同步中英双语文档规范
 
-仓库中全部 5 组 Markdown 文档均采用 **英文默认 + 简体中文伴随文件（`.zh-CN.md`）** 同步维护：
+仓库中全部 6 组 Markdown 文档均采用 **英文默认 + 简体中文伴随文件（`.zh-CN.md`）** 同步维护：
 
 | 英文默认文档 | 简体中文伴随文档 |
 | :--- | :--- |
@@ -258,6 +260,7 @@ VSIX_PATH=./autoit-lsp-go-0.2.3.vsix npm run test:e2e:vsix
 | `docs/architecture.md` | [docs/architecture.zh-CN.md](./architecture.zh-CN.md) |
 | `docs/configuration.md` | [docs/configuration.zh-CN.md](./configuration.zh-CN.md) |
 | `docs/development.md` | [docs/development.zh-CN.md](./development.zh-CN.md) |
+| `docs/standalone-lsp.md` | [docs/standalone-lsp.zh-CN.md](./standalone-lsp.zh-CN.md) |
 
 维护文档时请遵循以下约定：
 - **顶部语言切换栏**：英文文档顶部使用 `**English** | [简体中文](./<name>.zh-CN.md)`，中文文档顶部使用 `**简体中文** | [English](./<name>.md)`。

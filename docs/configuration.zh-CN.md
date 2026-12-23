@@ -2,9 +2,9 @@
 
 **简体中文** | [English](./configuration.md)
 
-[← 返回首页](../README.zh-CN.md) · **配置与命令** · [系统架构](./architecture.zh-CN.md) · [开发与测试](./development.zh-CN.md) · [更新日志](../CHANGELOG.zh-CN.md)
+[← 返回首页](../README.zh-CN.md) · [独立 LSP](./standalone-lsp.zh-CN.md) · **配置与命令** · [系统架构](./architecture.zh-CN.md) · [开发与测试](./development.zh-CN.md) · [更新日志](../CHANGELOG.zh-CN.md)
 
-本文档列出 **AutoIt LSP (Go)** 提供的全部 **26 项 `autoit.*` 设置**、路径变量展开规则、全部 **16 个注册命令与快捷键**（含函数 CodeLens 与快捷断点命令）、**15 项交互式调试（`launch.json`）启动配置属性**，以及常见场景的配置示例。
+本文档列出 **AutoIt LSP (Go)** 提供的全部 **26 项 `autoit.*` 设置**、路径变量展开规则、全部 **16 个注册命令与快捷键**（含函数 CodeLens 与快捷断点命令）、**15 项交互式调试（`launch.json`）启动配置属性**，以及常见场景的配置示例。如果是在 VS Code 之外独立运行 `autoit-lsp` 二进制文件（如 Neovim、Helix、Emacs、Sublime Text、Zed 或自定义编辑器插件），请参阅 [独立 LSP 服务器与编辑器集成指南](./standalone-lsp.zh-CN.md) 了解服务端实际消费的 LSP JSON 配置结构及独立运行注意事项（例如路径变量需预先展开）。
 
 > **多语言界面（i18n / l10n）**：扩展采用 VS Code 标准两层本地化资源（`package.nls*.json` 与 `l10n/bundle.l10n*.json`），设置项说明、命令名称、右键菜单、CodeLens 与运行时弹窗会自动跟随 VS Code 显示语言切换（内置英文默认与简体中文 `zh-cn`，并易于扩展更多语言）。
 

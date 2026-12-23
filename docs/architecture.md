@@ -2,9 +2,9 @@
 
 **English** | [简体中文](./architecture.zh-CN.md)
 
-[← Back to README](../README.md) · [Configuration](./configuration.md) · **Architecture** · [Development](./development.md) · [Changelog](../CHANGELOG.md)
+[← Back to README](../README.md) · [Standalone LSP](./standalone-lsp.md) · [Configuration](./configuration.md) · **Architecture** · [Development](./development.md) · [Changelog](../CHANGELOG.md)
 
-This document is for developers and power users who want to understand how **AutoIt LSP (Go)** works under the hood. It covers the two-process architecture between the VS Code client and the standalone Go server, the lexer/parser and indexing engine, real-time `AU3Check` diagnostics, and the internals of the single-binary `--dap` interactive debugger (including Function CodeLens, quick breakpoint commands, and single-function debugging).
+This document is for developers and power users who want to understand how **AutoIt LSP (Go)** works under the hood. It covers the two-process architecture between the VS Code client and the standalone Go server, the lexer/parser and indexing engine, real-time `AU3Check` diagnostics, and the internals of the single-binary `--dap` interactive debugger (including Function CodeLens, quick breakpoint commands, and single-function debugging). For running the standalone `autoit-lsp` binary directly in other LSP-capable editors or writing third-party editor plugins, see the [Standalone LSP Server & Editor Integration Guide](./standalone-lsp.md).
 
 ---
 

@@ -2,9 +2,9 @@
 
 **简体中文** | [English](./architecture.md)
 
-[← 返回首页](../README.zh-CN.md) · [配置与命令](./configuration.zh-CN.md) · **系统架构** · [开发与测试](./development.zh-CN.md) · [更新日志](../CHANGELOG.zh-CN.md)
+[← 返回首页](../README.zh-CN.md) · [独立 LSP](./standalone-lsp.zh-CN.md) · [配置与命令](./configuration.zh-CN.md) · **系统架构** · [开发与测试](./development.zh-CN.md) · [更新日志](../CHANGELOG.zh-CN.md)
 
-本文档面向希望了解 **AutoIt LSP (Go)** 内部工作原理的开发者与高级用户，详细介绍客户端与 Go 服务端之间的分层架构、解析与索引引擎、实时 `AU3Check` 诊断设计，以及单二进制 `--dap` 交互式调试器（含函数 CodeLens、快捷断点与单函数调试框架）的内部实现。
+本文档面向希望了解 **AutoIt LSP (Go)** 内部工作原理的开发者与高级用户，详细介绍客户端与 Go 服务端之间的分层架构、解析与索引引擎、实时 `AU3Check` 诊断设计，以及单二进制 `--dap` 交互式调试器（含函数 CodeLens、快捷断点与单函数调试框架）的内部实现。如需在其他支持 LSP 的编辑器中直接调用独立的 `autoit-lsp` 二进制或编写第三方编辑器插件，请参阅 [独立 LSP 服务器与编辑器集成指南](./standalone-lsp.zh-CN.md)。
 
 ---
 
